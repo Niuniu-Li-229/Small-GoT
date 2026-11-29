@@ -26,10 +26,11 @@ class TrainConfig:
     warmup_ratio: float = 0.03  # fraction of total steps (V2V-LLM/V2V-GoT also use 3%)
     min_lr_ratio: float = 0.01  # cosine decays to lr * min_lr_ratio
     grad_clip_norm: float = 1.0
-    early_stop_metric: str = "val_q9_l2"  # lower is better
+    early_stop_metric: str = "val_q9_l2_avg"  # mean of Q9 L2 at 1/2/3 s; lower is better
     early_stop_patience: int = 10  # epochs without improvement
     seeds: tuple[int, ...] = (0, 1, 2)  # plan: 3 seeds for every trained experiment
     device: str = "auto"  # "auto" -> cuda, then mps, then cpu
+    num_workers: int = 0  # data_interface.md: worker processes are slower on macOS
 
 
 def resolve_device(name: str = "auto") -> torch.device:
