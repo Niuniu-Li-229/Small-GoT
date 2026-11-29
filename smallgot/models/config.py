@@ -64,6 +64,14 @@ class S3Config:
     # Parent answers are always passed as discrete values (0/1 flags, one-hots, positions).
     teacher_forcing: bool = True
     obj_threshold: float = 0.5  # probability above which a detection counts as selected
+    # How Q1-Q5/Q7 object answers are passed to child heads:
+    #   "objects"    (default, as in the paper): at most 3 distinct objects, one detection each --
+    #                training flags the detection nearest each ground-truth answer object,
+    #                testing flags the de-duplicated top-3 selection (same as the exported answer);
+    #   "detections" (ablation): every detection within 2 m of an answer object in training
+    #                (the per-detection labels, duplicates included), every detection above
+    #                obj_threshold in testing.
+    context_mode: str = "objects"
     # Plan fallbacks: replace the learned merge nodes with fixed rules.
     q4_rule_merge: bool = False  # Q4 = Q1 OR Q3
     q7_rule_merge: bool = False  # Q7 = Q5, except the detection at the other CAV takes Q6's answer

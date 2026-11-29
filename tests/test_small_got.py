@@ -179,3 +179,57 @@ def test_s1_and_s3_share_the_same_encoder_and_size():
     assert all(s1_enc[k].shape == s3_enc[k].shape for k in s1_enc)
     n1, n3 = count_parameters(s1), count_parameters(s3)
     assert abs(n1 - n3) <= 0.10 * n3, (n1, n3)
+
+
+def test_nearest_detection_per_object_flags_one_detection_each():
+    from smallgot.models.small_got import nearest_detection_per_object
+
+    det_xy = torch.tensor([[[0.0, 0.0], [0.5, 0.0], [10.0, 0.0], [30.0, 0.0]]])
+    det_valid = torch.tensor([[True, True, True, False]])
+    obj_pos = torch.tensor([[[0.4, 0.0], [10.5, 0.0], [30.0, 0.0]]])  # third object only near padding
+    obj_valid = torch.tensor([[True, True, True]])
+    flags, obj = nearest_detection_per_object(obj_pos, obj_valid, det_xy, det_valid)
+    assert flags.tolist() == [[0.0, 1.0, 1.0, 0.0]]  # the duplicate at (0, 0) is not flagged
+    assert obj.tolist() == [[-1, 0, 1, -1]]
+
+
+def test_objects_context_passes_at_most_three_distinct_objects():
+    batch = make_batch(n_dets=((10, 30), (8, 20)), n_obj=3)
+    # duplicate every current detection 0.3 m away, as when both CAVs see the same car
+    enc = batch["encoder"]
+    enc["det_boxes"][:, 1, 30:60] = enc["det_boxes"][:, 1, :30] + torch.tensor([0.3, 0, 0, 0, 0, 0, 0])
+    enc["det_mask"][:, 1, 30:60] = enc["det_mask"][:, 1, :30]
+    for k in ("det_score", "det_source"):
+        enc[k][:, 1, 30:60] = enc[k][:, 1, :30]
+    mb = prepare_batch(batch)
+    labels_q4 = mb.labels["q4"]["valid"].sum(1).float()
+
+    model = _model(obj_threshold=0.0)  # every detection passes the threshold
+    out = model(mb)
+    assert (out["ctx_q4"].sum(1) <= 3).all()
+    xy = out["det_xy"]
+    for i in range(2):
+        sel = xy[i][out["ctx_q4"][i] > 0]
+        assert (torch.pdist(sel) >= 2.0).all()  # no duplicates
+    tf = model(mb, use_gt_context=True)["ctx_q4"].sum(1)
+    torch.testing.assert_close(tf, labels_q4)  # one detection per ground-truth object
+
+    model = _model(obj_threshold=0.0, context_mode="detections")
+    out = model(mb)
+    torch.testing.assert_close(out["ctx_q4"].sum(1), mb.encoder["det_mask"][:, 1].sum(1).float())
+    tf = model(mb, use_gt_context=True)["ctx_q4"]
+    torch.testing.assert_close(tf, (mb.labels["det_q4"] > 0).float())
+
+
+@pytest.mark.parametrize("mode", ["objects", "detections"])
+def test_context_modes_train_and_eval(mode):
+    model = _model(context_mode=mode)
+    mb = prepare_batch(make_batch())
+    for train in (True, False):
+        loss = model.train(train).compute_loss(model(mb), mb)
+        assert torch.isfinite(loss["loss"])
+
+
+def test_unknown_context_mode():
+    with pytest.raises(ValueError):
+        SmallGoT(S3Config(**SMALL, context_mode="soft"))

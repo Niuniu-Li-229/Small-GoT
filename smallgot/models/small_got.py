@@ -22,10 +22,14 @@ Heads pass only *discrete answers* to their children (data_interface rule 2):
 * Q8: speed one-hot + steering one-hot.
 
 Training passes the ground-truth answers (teacher forcing, as in the paper); evaluation passes
-the model's own answers. The per-detection labels flag every detection within 2 m of an answer
-object (duplicates from the two CAVs included), so the predicted context flags every
-detection whose probability exceeds ``obj_threshold`` -- the same form as in training. The
-at-most-3, 2 m de-duplicated answer list is only built when exporting answers.
+the model's own answers. As in the paper, where a child's question contains the parent's answer
+sentence (at most 3 distinct objects, both in training and at test time), the default
+``context_mode="objects"`` flags one detection per answer object: in training the detection
+nearest each ground-truth object (within 2 m), at test time the de-duplicated top-3 selection
+that is also exported as the answer. ``context_mode="detections"`` (ablation) instead flags
+every detection within 2 m of an answer object in training (the per-detection labels, which
+include duplicates from the two CAVs) and every detection above ``obj_threshold`` at test time.
+The per-detection classifiers are trained on the per-detection labels in both modes.
 
 All positions are in the ModelBatch frame (the asker frame by default), in metres.
 """
@@ -39,8 +43,9 @@ import torch.nn.functional as F
 from torch import Tensor, nn
 
 from smallgot.models.adapter import ModelBatch
+from smallgot.models.answers import s3_answers, select_objects
 from smallgot.models.config import S3Config
-from smallgot.models.constants import CURRENT, NUM_MOTION, NUM_SPEED, NUM_STEER, NUM_WAYPOINTS
+from smallgot.models.constants import CURRENT, MATCH_DIST, NUM_MOTION, NUM_SPEED, NUM_STEER, NUM_WAYPOINTS
 from smallgot.models.direct_planner import l2_displacement, mlp_head
 from smallgot.models.encoder import EncodedScene, SceneEncoder
 
@@ -76,6 +81,35 @@ def motion_one_hot(motion: Tensor) -> Tensor:
     return F.one_hot(motion.clamp(min=0), M).float() * (motion >= 0).unsqueeze(-1).float()
 
 
+def nearest_detection_per_object(
+    obj_pos: Tensor, obj_valid: Tensor, det_xy: Tensor, det_valid: Tensor, max_dist: float = MATCH_DIST
+) -> tuple[Tensor, Tensor]:
+    """Flag the detection nearest each answer object (if within max_dist).
+
+    Args:
+        obj_pos [B, K, 2], obj_valid [B, K]: answer objects; det_xy [B, N, 2], det_valid [B, N].
+    Returns:
+        flags [B, N] float, and obj_of_det [B, N] long (answer-object index per flagged detection,
+        -1 elsewhere). Objects without a detection within max_dist flag nothing.
+    """
+    d = torch.cdist(obj_pos, det_xy).masked_fill(~det_valid.unsqueeze(1), float("inf"))  # [B, K, N]
+    dist, nearest = d.min(-1)  # [B, K]
+    ok = obj_valid & (dist < max_dist)
+    obj_of_det = torch.full(det_valid.shape, -1, dtype=torch.long, device=det_xy.device)
+    rows = torch.arange(det_xy.shape[0], device=det_xy.device)
+    for k in range(obj_pos.shape[1]):
+        r = rows[ok[:, k]]
+        obj_of_det[r, nearest[r, k]] = k
+    return (obj_of_det >= 0).float(), obj_of_det
+
+
+def selection_flags(prob: Tensor, det_xy: Tensor, valid: Tensor, threshold: float) -> Tensor:
+    """0/1 per detection for the de-duplicated top-3 selection (the exported answer)."""
+    index, selected = select_objects(prob, det_xy, valid, threshold)
+    flags = torch.zeros_like(prob)
+    return flags.scatter_add(1, index, selected.to(prob.dtype)).clamp(max=1.0)
+
+
 def bce(logit: Tensor, target: Tensor, mask: Tensor) -> Tensor:
     raw = F.binary_cross_entropy_with_logits(logit, target.float(), reduction="none")
     return masked_mean(raw, mask)
@@ -98,6 +132,8 @@ class SmallGoT(nn.Module):
     def __init__(self, config: S3Config | None = None) -> None:
         super().__init__()
         self.config = cfg = config or S3Config()
+        if cfg.context_mode not in ("objects", "detections"):
+            raise ValueError(f"unknown context_mode {cfg.context_mode!r}")
         enc = cfg.encoder
         d, h, p = enc.d_model, cfg.head, enc.dropout
         self.pos_scale = enc.pos_scale
@@ -147,13 +183,13 @@ class SmallGoT(nn.Module):
         # Q1 <- plan;  Q2 <- (nothing).
         out["q1_logit"] = self._logit(self.q1_head(per_det(tok, plan_n)), valid)
         out["q2_logit"] = self._logit(self.q2_head(tok), valid)
-        q1 = self._flags(lab, out, "q1", valid)
-        q2 = self._flags(lab, out, "q2", valid)
+        q1 = self._flags(lab, out, "q1", valid, det_xy)
+        q2 = self._flags(lab, out, "q2", valid, det_xy)
 
         # Q3 <- plan + Q2.
         out["q3_logit"] = self._logit(
             self.q3_head(per_det(tok, plan_n, q2.unsqueeze(-1), pool_flagged(tok, q2))), valid)
-        q3 = self._flags(lab, out, "q3", valid)
+        q3 = self._flags(lab, out, "q3", valid, det_xy)
 
         # Q4 <- plan + Q1 + Q3 (or the rule Q4 = Q1 OR Q3, exact on the labels).
         if self.q4_head is None:
@@ -163,8 +199,9 @@ class SmallGoT(nn.Module):
             x = per_det(tok, plan_n, q1.unsqueeze(-1), pool_flagged(tok, q1),
                         q3.unsqueeze(-1), pool_flagged(tok, q3))
             out["q4_logit"] = self._logit(self.q4_head(x), valid)
-        q4 = self._flags(lab, out, "q4", valid)
+        q4 = self._flags(lab, out, "q4", valid, det_xy)
         pooled4 = pool_flagged(tok, q4)
+        out.update({"ctx_q1": q1, "ctx_q2": q2, "ctx_q3": q3, "ctx_q4": q4})  # context passed downstream
 
         # Q5 <- plan + Q4: motion and 3 s position of each detection.
         y5 = self.q5_head(per_det(tok, plan_n, q4.unsqueeze(-1), pooled4))
@@ -213,17 +250,30 @@ class SmallGoT(nn.Module):
         """Scaled offsets -> absolute positions in metres."""
         return origin + delta / self.pos_scale
 
-    def _flags(self, lab, out, node: str, valid: Tensor) -> Tensor:
-        """0/1 per detection: the ground-truth answer (teacher forcing) or the thresholded prediction."""
+    @property
+    def _per_object(self) -> bool:
+        return self.config.context_mode == "objects"
+
+    def _flags(self, lab, out, node: str, valid: Tensor, det_xy: Tensor) -> Tensor:
+        """0/1 per detection: the ground-truth answer (teacher forcing) or the model's answer."""
         if lab is not None:
-            flags = lab[f"det_{node}"] > 0
-        else:
-            flags = torch.sigmoid(out[f"{node}_logit"]) > self.config.obj_threshold
-        return (flags & valid).float()
+            if self._per_object:
+                return nearest_detection_per_object(lab[node]["pos"], lab[node]["valid"], det_xy, valid)[0]
+            return ((lab[f"det_{node}"] > 0) & valid).float()
+        prob = torch.sigmoid(out[f"{node}_logit"])
+        if self._per_object:
+            return selection_flags(prob, det_xy, valid, self.config.obj_threshold)
+        return ((prob > self.config.obj_threshold) & valid).float()
 
     def _object_answer(self, lab, out, node: str, q4: Tensor, det_xy: Tensor) -> Tensor:
         """Q5 / Q7 answer per detection: [flag, motion one-hot, 3 s position - detection position]."""
-        if lab is not None:
+        if lab is not None and self._per_object:
+            flag, obj = nearest_detection_per_object(lab[node]["pos"], lab[node]["valid"], det_xy, out["det_valid"])
+            idx = obj.clamp(min=0)
+            motion = torch.gather(lab[node]["motion"], 1, idx).masked_fill(obj < 0, -1)
+            motion = motion_one_hot(motion)
+            future = torch.gather(lab[node]["future_3s"], 1, idx.unsqueeze(-1).expand(-1, -1, 2))
+        elif lab is not None:
             flag = (lab[f"det_{node}"] > 0).float()
             motion = motion_one_hot(lab[f"det_{node}_motion"])
             future = lab[f"det_{node}_future_3s"]
@@ -274,8 +324,6 @@ class SmallGoT(nn.Module):
 
     def to_answers(self, out: Mapping[str, Tensor], batch: ModelBatch) -> dict:
         """Label-format answers of all nine nodes in the ego(t) frame (see answers.py)."""
-        from smallgot.models.answers import s3_answers
-
         return s3_answers(out, batch, self.config.obj_threshold)
 
     # --------------------------------------------------------------------- loss
