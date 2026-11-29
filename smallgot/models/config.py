@@ -60,15 +60,13 @@ class S3Config:
     head: HeadConfig = field(default_factory=lambda: HeadConfig(hidden=128, num_layers=1))
     loss_weights: dict[str, float] = field(default_factory=lambda: {n: 1.0 for n in GOT_NODES})
     # Train with ground-truth parent answers as context, test with model outputs (paper setting).
+    # Parent answers are always passed as discrete values (0/1 flags, one-hots, positions).
     teacher_forcing: bool = True
-    # How predicted parent answers are passed downstream when not teacher forcing:
-    # "hard" (0/1 and one-hot, matches the ground-truth context seen in training) or "soft" (probs).
-    context_mode: str = "hard"
-    obj_threshold: float = 0.5  # probability above which an object counts as selected
+    obj_threshold: float = 0.5  # probability above which a detection counts as selected
     # Plan fallbacks: replace the learned merge nodes with fixed rules.
     q4_rule_merge: bool = False  # Q4 = Q1 OR Q3
-    q7_rule_merge: bool = False  # Q7 = Q5, except the box at the other CAV takes Q6's answer
-    cav_match_radius: float = 3.0  # meters; box-to-CAV match used by the Q7 rule
+    q7_rule_merge: bool = False  # Q7 = Q5, except the detection at the other CAV takes Q6's answer
+    cav_match_radius: float = 3.0  # metres; detection-to-CAV match used by the Q7 rule
 
 
 def matched_s1_config(s3: S3Config | None = None, head_layers: int = 2) -> S1Config:
