@@ -272,6 +272,12 @@ class SmallGoT(nn.Module):
         return (F.one_hot(out["q8_speed_logits"].argmax(-1), NUM_SPEED).float(),
                 F.one_hot(out["q8_steer_logits"].argmax(-1), NUM_STEER).float())
 
+    def to_answers(self, out: Mapping[str, Tensor], batch: ModelBatch) -> dict:
+        """Label-format answers of all nine nodes in the ego(t) frame (see answers.py)."""
+        from smallgot.models.answers import s3_answers
+
+        return s3_answers(out, batch, self.config.obj_threshold)
+
     # --------------------------------------------------------------------- loss
 
     def compute_loss(self, out: Mapping[str, Tensor], batch: ModelBatch) -> dict[str, Tensor]:

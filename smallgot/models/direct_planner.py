@@ -61,6 +61,10 @@ class DirectPlanner(nn.Module):
         scene = self.encoder(batch.encoder).scene
         return {"q9_traj": self.q9_head(scene)}
 
+    def to_answers(self, outputs: Mapping[str, Tensor], batch: ModelBatch) -> dict:
+        """Q9 answer in the ego(t) frame (see answers.py)."""
+        return {"q9": {"traj": batch.frame.points_to_ego(outputs["q9_traj"]).detach()}}
+
     def compute_loss(self, outputs: Mapping[str, Tensor], batch: ModelBatch) -> dict[str, Tensor]:
         """Mean L2 displacement over waypoints (the same quantity as the Q9 L2 metric)."""
         dist = l2_displacement(outputs["q9_traj"], batch.labels["q9"]["traj"])  # [B, T]
