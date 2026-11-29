@@ -47,7 +47,7 @@ def test_optimizer_skips_decay_on_norms_embeddings_and_biases():
     assert decay["weight_decay"] > 0 and no_decay["weight_decay"] == 0
     assert all(p.ndim >= 2 for p in decay["params"])
     emb = model.encoder.embed.frame_emb.weight
-    mlp_w = model.encoder.embed.obj_mlp[0].weight
+    mlp_w = model.encoder.embed.det_mlp[0].weight
     assert any(p is emb for p in no_decay["params"])
     assert any(p is mlp_w for p in decay["params"])
     n_params = sum(1 for _ in model.parameters())

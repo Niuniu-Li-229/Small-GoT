@@ -27,6 +27,8 @@ ENCODER_KEYS = (
     "det_boxes", "det_score", "det_source", "det_mask", "asker_id",
     "asker_state", "has_prev", "other_cav_state", "other_cav_plan",
 )
+# Added by prepare_batch: False for every sample when there is no other CAV (S2).
+DERIVED_ENCODER_KEYS = ("other_cav_valid",)
 HEAD_ONLY_KEYS = ("own_plan",)
 # Heads allowed to read own_plan (paper question texts; docs/data_interface.md section 5).
 OWN_PLAN_HEADS = ("q1", "q3", "q4", "q5", "q7", "q8")
@@ -196,5 +198,6 @@ def prepare_batch(
             labels = _labels_to_local(frame, labels)
     else:
         frame = AskerFrame.identity(b, enc["det_boxes"].device)
+    enc["other_cav_valid"] = torch.full((b,), other_cav, dtype=torch.bool, device=enc["det_boxes"].device)
     return ModelBatch(encoder=enc, head_only=head_only, labels=labels, frame=frame,
                       meta=batch.get("meta"))

@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from smallgot.models.adapter import (
+    DERIVED_ENCODER_KEYS,
     ENCODER_KEYS,
     AskerFrame,
     prepare_batch,
@@ -77,7 +78,8 @@ def test_own_plan_is_kept_out_of_the_encoder_and_input_is_not_mutated():
     batch = make_batch()
     before = batch["encoder"]["det_boxes"].clone()
     mb = prepare_batch(batch)
-    assert set(mb.encoder) == set(ENCODER_KEYS) and "own_plan" not in mb.encoder
+    assert set(mb.encoder) == set(ENCODER_KEYS) | set(DERIVED_ENCODER_KEYS)
+    assert "own_plan" not in mb.encoder and mb.encoder["other_cav_valid"].all()
     assert set(mb.head_only) == {"own_plan"}
     torch.testing.assert_close(batch["encoder"]["det_boxes"], before)
     bad = {**batch, "encoder": {**batch["encoder"], "own_plan": batch["head_only"]["own_plan"]}}
@@ -91,6 +93,7 @@ def test_no_other_cav_keeps_zeros():
     batch["encoder"]["other_cav_plan"].zero_()
     mb = prepare_batch(batch, other_cav=False)
     assert (mb.encoder["other_cav_state"] == 0).all() and (mb.encoder["other_cav_plan"] == 0).all()
+    assert not mb.encoder["other_cav_valid"].any()
 
 
 def test_ego_frame_option_is_identity():

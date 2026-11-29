@@ -1,19 +1,22 @@
-"""S1: direct planner.
+"""S1: direct planner (= the V2V-LLM baseline without GoT).
 
-Same encoder and inputs as Small-GoT (S3), followed by a single trajectory head.
-Trained only with the Q9 label; no intermediate (Q1-Q8) supervision. This is
-the "fusion, no GoT" baseline for the core S1 vs S3 comparison (C2, H1).
+Same encoder and encoder inputs as Small-GoT (S3), followed by a single trajectory head.
+Trained only with the Q9 label; no intermediate (Q1-Q8) supervision and no ``own_plan``.
+This is the "fusion, no GoT" side of the core S1 vs S3 comparison (C2, H1).
+
+Inputs and outputs are in the ``ModelBatch`` frame (the asker frame by default).
 """
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Mapping
 
 import torch
 from torch import Tensor, nn
 
-from smallgot.interface import NUM_WAYPOINTS
+from smallgot.models.adapter import ModelBatch
 from smallgot.models.config import HeadConfig, S1Config
+from smallgot.models.constants import NUM_WAYPOINTS
 from smallgot.models.encoder import SceneEncoder
 
 
@@ -34,7 +37,7 @@ def mlp_head(d_in: int, cfg: HeadConfig, d_out: int, dropout: float = 0.0) -> nn
 
 
 class TrajectoryHead(nn.Module):
-    """Maps a scene vector [B, D] to T waypoints [B, T, 2] in meters."""
+    """Maps a vector [B, D] to T waypoints [B, T, 2] in metres."""
 
     def __init__(self, d_in: int, cfg: HeadConfig, pos_scale: float, dropout: float = 0.0) -> None:
         super().__init__()
@@ -42,7 +45,7 @@ class TrajectoryHead(nn.Module):
         self.pos_scale = pos_scale
 
     def forward(self, x: Tensor) -> Tensor:
-        # The network works in scaled units; convert back to meters.
+        # The network works in scaled units; convert back to metres.
         return self.net(x).view(-1, NUM_WAYPOINTS, 2) / self.pos_scale
 
 
@@ -54,12 +57,12 @@ class DirectPlanner(nn.Module):
         self.encoder = SceneEncoder(enc)
         self.q9_head = TrajectoryHead(enc.d_model, self.config.q9_head, enc.pos_scale, enc.dropout)
 
-    def forward(self, batch: Mapping[str, Any]) -> dict[str, Tensor]:
-        scene = self.encoder(batch).scene
+    def forward(self, batch: ModelBatch) -> dict[str, Tensor]:
+        scene = self.encoder(batch.encoder).scene
         return {"q9_traj": self.q9_head(scene)}
 
-    def compute_loss(self, outputs: Mapping[str, Tensor], batch: Mapping[str, Any]) -> dict[str, Tensor]:
+    def compute_loss(self, outputs: Mapping[str, Tensor], batch: ModelBatch) -> dict[str, Tensor]:
         """Mean L2 displacement over waypoints (the same quantity as the Q9 L2 metric)."""
-        dist = l2_displacement(outputs["q9_traj"], batch["q9_traj"])  # [B, T]
+        dist = l2_displacement(outputs["q9_traj"], batch.labels["q9"]["traj"])  # [B, T]
         loss = dist.mean()
         return {"loss": loss, "q9_l2": loss.detach()}
