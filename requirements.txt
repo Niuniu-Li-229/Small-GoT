@@ -13,3 +13,4 @@
 
 numpy>=1.24
 torch>=2.0   # only needed for smallgot/data/torch_dataset.py and model training
+pytest>=8.0  # model unit tests (tests/)

@@ -1,0 +1,235 @@
+import copy
+
+import pytest
+import torch
+
+from smallgot.models import (
+    DirectPlanner,
+    EncoderConfig,
+    HeadConfig,
+    S3Config,
+    SmallGoT,
+    count_parameters,
+    matched_s1_config,
+    prepare_batch,
+)
+from tests.fakes import make_batch
+
+SMALL_ENC = EncoderConfig(d_model=32, num_layers=2, num_heads=4, ff_dim=64, dropout=0.0)
+SMALL = dict(encoder=SMALL_ENC, head=HeadConfig(hidden=32))
+DET_LABELS = ("det_q1", "det_q2", "det_q3", "det_q4", "det_q5", "det_q7")
+
+
+def _model(**kwargs):
+    torch.manual_seed(0)
+    return SmallGoT(S3Config(**SMALL, **kwargs)).eval()
+
+
+def _scramble_labels(batch, seed=123):
+    """Replace every label with different random values of the same type and shape."""
+    g = torch.Generator().manual_seed(seed)
+    out = copy.deepcopy(batch)
+
+    def scramble(v):
+        if isinstance(v, dict):
+            return {k: scramble(x) for k, x in v.items()}
+        if v.dtype == torch.bool:
+            return torch.rand(v.shape, generator=g) < 0.5
+        if v.dtype == torch.long:
+            return torch.randint(0, 2, v.shape, generator=g)
+        return torch.rand(v.shape, generator=g) * 50
+
+    out["labels"] = scramble(batch["labels"])
+    return out
+
+
+def _with_own_plan(batch, delta):
+    out = copy.deepcopy(batch)
+    out["head_only"]["own_plan"] = out["head_only"]["own_plan"] + delta
+    return out
+
+
+def test_output_shapes():
+    model = _model()
+    mb = prepare_batch(make_batch())
+    out = model(mb)
+    b, n = mb.encoder["det_mask"].shape[0], mb.encoder["det_mask"].shape[-1]
+    for q in ("q1", "q2", "q3", "q4"):
+        assert out[f"{q}_logit"].shape == (b, n)
+    for q in ("q5", "q7"):
+        assert out[f"{q}_motion_logits"].shape == (b, n, 4) and out[f"{q}_future"].shape == (b, n, 2)
+    assert out["q6_notable_logit"].shape == (b,) and out["q6_future"].shape == (b, 2)
+    assert out["q8_speed_logits"].shape == out["q8_steer_logits"].shape == (b, 5)
+    assert out["q9_traj"].shape == (b, 6, 2)
+
+
+@pytest.mark.parametrize("train", [True, False])
+def test_no_detections_and_no_cav_is_finite(train):
+    model = _model().train(train)
+    batch = make_batch(n_dets=((0, 0), (0, 0)), has_prev=False)
+    batch["encoder"]["other_cav_state"].zero_()
+    batch["encoder"]["other_cav_plan"].zero_()
+    mb = prepare_batch(batch, other_cav=False)
+    out = model(mb)
+    loss = model.compute_loss(out, mb)
+    assert all(torch.isfinite(v).all() for v in out.values() if v.is_floating_point())
+    assert torch.isfinite(loss["loss"])
+
+
+def test_eval_outputs_do_not_depend_on_labels():
+    """No leakage: at test time the model only uses inputs, never labels."""
+    model = _model()
+    batch = make_batch()
+    a, b = model(prepare_batch(batch)), model(prepare_batch(_scramble_labels(batch)))
+    for k in a:
+        torch.testing.assert_close(a[k], b[k], msg=k)
+
+
+def test_teacher_forcing_uses_ground_truth_answers():
+    model = _model()
+    batch = make_batch()
+    a = model(prepare_batch(batch), use_gt_context=True)["q9_traj"]
+    b = model(prepare_batch(_scramble_labels(batch)), use_gt_context=True)["q9_traj"]
+    assert not torch.allclose(a, b)  # Q9 reads the (changed) ground-truth Q8 answer
+
+
+def test_own_plan_reaches_only_the_allowed_heads():
+    """Q2, Q6 (given Q4) and Q9 (given Q8) never read own_plan; Q1/Q3/Q4/Q5/Q7/Q8 do."""
+    model = _model()
+    batch = make_batch()
+    a = model(prepare_batch(batch), use_gt_context=True)
+    b = model(prepare_batch(_with_own_plan(batch, 5.0)), use_gt_context=True)
+    for k in ("q2_logit", "q6_notable_logit", "q6_motion_logits", "q6_future", "q9_traj"):
+        torch.testing.assert_close(a[k], b[k], msg=k)
+    valid = a["det_valid"]
+    for k in ("q1_logit", "q3_logit", "q4_logit", "q5_future", "q7_future"):
+        assert not torch.allclose(a[k][valid], b[k][valid]), k
+    assert not torch.allclose(a["q8_speed_logits"], b["q8_speed_logits"])
+
+
+def test_q9_depends_on_own_plan_only_through_the_q8_class():
+    """Wanjing's leak test: changing own_plan leaves Q9 bit-identical while the Q8 class is unchanged."""
+    model = _model()
+    batch = make_batch()
+    a = model(prepare_batch(batch))
+    for delta in (0.01, 0.1, 1.0, 10.0):
+        b = model(prepare_batch(_with_own_plan(batch, delta)))
+        same = ((a["q8_speed_logits"].argmax(-1) == b["q8_speed_logits"].argmax(-1))
+                & (a["q8_steer_logits"].argmax(-1) == b["q8_steer_logits"].argmax(-1)))
+        assert torch.equal(a["q9_traj"][same], b["q9_traj"][same]), delta
+
+
+def test_padding_does_not_change_output():
+    model = _model()
+    alone = model(prepare_batch(make_batch(n_dets=((3, 4),), seed=1)))
+    padded = model(prepare_batch(make_batch(n_dets=((3, 4), (40, 45)), seed=1)))
+    for k in ("q9_traj", "q8_speed_logits", "q6_future"):
+        torch.testing.assert_close(alone[k][0], padded[k][0], atol=1e-4, rtol=1e-4, msg=k)
+    torch.testing.assert_close(alone["q7_future"][0, :4], padded["q7_future"][0, :4], atol=1e-4, rtol=1e-4)
+
+
+def test_detection_permutation_permutes_per_detection_outputs():
+    model = _model()
+    batch = make_batch(n_dets=((9, 9),), n_obj=3)
+    perm = torch.randperm(9)
+    shuffled = copy.deepcopy(batch)
+    for k in ("det_boxes", "det_score", "det_source", "det_mask"):
+        shuffled["encoder"][k][:, 1, :9] = batch["encoder"][k][:, 1, perm]
+    for k in DET_LABELS + ("det_q5_motion", "det_q5_future_3s", "det_q7_motion", "det_q7_future_3s"):
+        shuffled["labels"][k][:, :9] = batch["labels"][k][:, perm]
+    for gt in (False, True):
+        a, b = model(prepare_batch(batch), use_gt_context=gt), model(prepare_batch(shuffled), use_gt_context=gt)
+        torch.testing.assert_close(a["q9_traj"], b["q9_traj"], atol=1e-4, rtol=1e-4)
+        torch.testing.assert_close(a["q4_logit"][:, :9][:, perm], b["q4_logit"][:, :9], atol=1e-4, rtol=1e-4)
+
+
+@pytest.mark.parametrize("q4_rule,q7_rule", [(True, False), (False, True), (True, True)])
+def test_rule_merge_fallbacks(q4_rule, q7_rule):
+    model = _model(q4_rule_merge=q4_rule, q7_rule_merge=q7_rule)
+    assert (model.q4_head is None) == q4_rule and (model.q7_head is None) == q7_rule
+    mb = prepare_batch(make_batch())
+    for train in (True, False):
+        loss = model.train(train).compute_loss(model(mb), mb)
+        assert ("loss_q4" in loss) != q4_rule and ("loss_q7" in loss) != q7_rule
+        assert torch.isfinite(loss["loss"])
+
+
+def test_s3_can_overfit_one_batch():
+    torch.manual_seed(0)
+    model = SmallGoT(S3Config(**SMALL))
+    mb = prepare_batch(make_batch(n_dets=[(6, 8)] * 8))
+    opt = torch.optim.Adam(model.parameters(), lr=3e-3)
+    first = None
+    for _ in range(300):
+        loss = model.compute_loss(model(mb), mb)["loss"]
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+        first = first if first is not None else loss.item()
+    assert loss.item() < 0.3 * first, (first, loss.item())
+
+
+def test_s1_and_s3_share_the_same_encoder_and_size():
+    s3_cfg = S3Config(**SMALL)
+    s1_cfg = matched_s1_config(s3_cfg)
+    s1, s3 = DirectPlanner(s1_cfg), SmallGoT(s3_cfg)
+    assert s1_cfg.encoder == s3_cfg.encoder
+    s1_enc, s3_enc = s1.encoder.state_dict(), s3.encoder.state_dict()
+    assert s1_enc.keys() == s3_enc.keys()
+    assert all(s1_enc[k].shape == s3_enc[k].shape for k in s1_enc)
+    n1, n3 = count_parameters(s1), count_parameters(s3)
+    assert abs(n1 - n3) <= 0.10 * n3, (n1, n3)
+
+
+def test_nearest_detection_per_object_flags_one_detection_each():
+    from smallgot.models.small_got import nearest_detection_per_object
+
+    det_xy = torch.tensor([[[0.0, 0.0], [0.5, 0.0], [10.0, 0.0], [30.0, 0.0]]])
+    det_valid = torch.tensor([[True, True, True, False]])
+    obj_pos = torch.tensor([[[0.4, 0.0], [10.5, 0.0], [30.0, 0.0]]])  # third object only near padding
+    obj_valid = torch.tensor([[True, True, True]])
+    flags, obj = nearest_detection_per_object(obj_pos, obj_valid, det_xy, det_valid)
+    assert flags.tolist() == [[0.0, 1.0, 1.0, 0.0]]  # the duplicate at (0, 0) is not flagged
+    assert obj.tolist() == [[-1, 0, 1, -1]]
+
+
+def test_objects_context_passes_at_most_three_distinct_objects():
+    batch = make_batch(n_dets=((10, 30), (8, 20)), n_obj=3)
+    # duplicate every current detection 0.3 m away, as when both CAVs see the same car
+    enc = batch["encoder"]
+    enc["det_boxes"][:, 1, 30:60] = enc["det_boxes"][:, 1, :30] + torch.tensor([0.3, 0, 0, 0, 0, 0, 0])
+    enc["det_mask"][:, 1, 30:60] = enc["det_mask"][:, 1, :30]
+    for k in ("det_score", "det_source"):
+        enc[k][:, 1, 30:60] = enc[k][:, 1, :30]
+    mb = prepare_batch(batch)
+    labels_q4 = mb.labels["q4"]["valid"].sum(1).float()
+
+    model = _model(obj_threshold=0.0)  # every detection passes the threshold
+    out = model(mb)
+    assert (out["ctx_q4"].sum(1) <= 3).all()
+    xy = out["det_xy"]
+    for i in range(2):
+        sel = xy[i][out["ctx_q4"][i] > 0]
+        assert (torch.pdist(sel) >= 2.0).all()  # no duplicates
+    tf = model(mb, use_gt_context=True)["ctx_q4"].sum(1)
+    torch.testing.assert_close(tf, labels_q4)  # one detection per ground-truth object
+
+    model = _model(obj_threshold=0.0, context_mode="detections")
+    out = model(mb)
+    torch.testing.assert_close(out["ctx_q4"].sum(1), mb.encoder["det_mask"][:, 1].sum(1).float())
+    tf = model(mb, use_gt_context=True)["ctx_q4"]
+    torch.testing.assert_close(tf, (mb.labels["det_q4"] > 0).float())
+
+
+@pytest.mark.parametrize("mode", ["objects", "detections"])
+def test_context_modes_train_and_eval(mode):
+    model = _model(context_mode=mode)
+    mb = prepare_batch(make_batch())
+    for train in (True, False):
+        loss = model.train(train).compute_loss(model(mb), mb)
+        assert torch.isfinite(loss["loss"])
+
+
+def test_unknown_context_mode():
+    with pytest.raises(ValueError):
+        SmallGoT(S3Config(**SMALL, context_mode="soft"))
