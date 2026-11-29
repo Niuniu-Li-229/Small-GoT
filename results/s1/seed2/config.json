@@ -1,0 +1,41 @@
+{
+  "model": "s1",
+  "seed": 2,
+  "parameters": 843732,
+  "device": "mps",
+  "train": {
+    "lr": 0.0003,
+    "weight_decay": 0.01,
+    "batch_size": 64,
+    "max_epochs": 100,
+    "warmup_ratio": 0.03,
+    "min_lr_ratio": 0.01,
+    "grad_clip_norm": 1.0,
+    "early_stop_metric": "val_q9_l2_avg",
+    "early_stop_patience": 10,
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "device": "auto",
+    "num_workers": 0
+  },
+  "model_config": {
+    "encoder": {
+      "kind": "transformer",
+      "d_model": 128,
+      "num_layers": 3,
+      "num_heads": 4,
+      "ff_dim": 256,
+      "dropout": 0.1,
+      "pos_scale": 0.02,
+      "size_scale": 0.2
+    },
+    "q9_head": {
+      "hidden": 558,
+      "num_layers": 2
+    }
+  },
+  "dataset_kwargs": {}
+}
