@@ -1,5 +1,6 @@
 from torch import nn
 
+from smallgot.models.adapter import OWN_PLAN_HEADS, AskerFrame, ModelBatch, prepare_batch
 from smallgot.models.config import (
     ENCODER_SWEEP,
     PARAM_MATCH_TOLERANCE,
@@ -20,7 +21,11 @@ def count_parameters(model: nn.Module) -> int:
 
 
 __all__ = [
+    "AskerFrame",
     "DirectPlanner",
+    "ModelBatch",
+    "OWN_PLAN_HEADS",
+    "prepare_batch",
     "ENCODER_SWEEP",
     "EncodedScene",
     "EncoderConfig",
