@@ -66,3 +66,13 @@ def test_scheduler_warms_up_then_decays():
     assert lrs[0] < lrs[9]  # warmup
     assert max(lrs) == pytest.approx(1.0)
     assert lrs[-1] < 0.01  # cosine to ~0
+
+
+def test_default_s1_and_s3_sizes_match():
+    from smallgot.models import SmallGoT, matched_s1_config
+
+    s3 = S3Config()
+    s1 = matched_s1_config(s3)
+    n1, n3 = count_parameters(DirectPlanner(s1)), count_parameters(SmallGoT(s3))
+    assert s1.encoder == s3.encoder and s1.q9_head.num_layers == 2
+    assert abs(n1 - n3) <= 0.10 * n3, (n1, n3)

@@ -4,8 +4,8 @@ Both models are trained with the same TrainConfig so that optimisation is not a
 confounder in the S1 vs S3 comparison. Yuxi's experiment framework owns config
 switches, seeding, and logging; it can construct or override this dataclass.
 
-Defaults are starting points for ~12.3k training samples; tune on the
-validation split (which should be split by driving sequence, not by frame).
+Defaults are starting points for 10,612 training samples; tune on the
+validation split (VAL_SCENARIOS, split by scenario, never by frame).
 """
 
 from __future__ import annotations

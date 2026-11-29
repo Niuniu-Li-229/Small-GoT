@@ -9,8 +9,9 @@ Fairness rules (proposal C2 + team plan):
   the total parameter counts differ by at most PARAM_MATCH_TOLERANCE
   (see `match_s1_to_param_count`). Both counts are reported in the results.
 
-Sizing rationale: V2V-GoT-QA has ~12.3k training samples (110,610 QA pairs / 9
-QA types), so the default encoder stays around 0.45M parameters.
+Sizing rationale: V2V-GoT-QA has 12,290 official training samples (10,612 after
+holding out the validation scenarios), so the default encoder stays around 0.45M
+parameters (453k).
 """
 
 from __future__ import annotations
@@ -73,7 +74,7 @@ def matched_s1_config(s3: S3Config | None = None, head_layers: int = 2) -> S1Con
     """S1 config with S3's encoder and a Q9 head sized so S1 matches S3's parameter count.
 
     Use this (not the plain S1Config default) for the reported S1 vs S3 runs.
-    With the defaults: S3 ~752k params -> S1 head of 2 x 480 hidden units.
+    With the defaults: S3 ~844k params -> S1 head of 2 x 558 hidden units (~844k).
     """
     from smallgot.models import count_parameters  # local import avoids a cycle
     from smallgot.models.small_got import SmallGoT
