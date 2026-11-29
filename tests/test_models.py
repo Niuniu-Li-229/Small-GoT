@@ -1,7 +1,8 @@
 import pytest
 import torch
 
-from smallgot.data import FakeDataset, collate_samples, make_fake_sample
+from smallgot.data.collate import collate_samples
+from smallgot.data.fake import FakeDataset, make_fake_sample
 from smallgot.interface import PER_OBJECT_FIELDS
 from smallgot.models import DirectPlanner, EncoderConfig, S1Config, SceneEncoder, count_parameters
 

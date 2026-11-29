@@ -1,4 +1,4 @@
-from smallgot.data.collate import collate_samples
-from smallgot.data.fake import FakeDataset, make_fake_sample
+"""Small-GoT data package. See docs/data_interface.md for the full interface."""
+from .dataset import SmallGoTData, N_MAX, VAL_SCENARIOS
 
-__all__ = ["collate_samples", "FakeDataset", "make_fake_sample"]
+__all__ = ["SmallGoTData", "N_MAX", "VAL_SCENARIOS"]

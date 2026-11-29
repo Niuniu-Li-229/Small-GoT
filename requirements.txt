@@ -1,4 +1,16 @@
-torch>=2.2
-numpy>=1.26
-pyyaml>=6.0
-pytest>=8.0
+# Small-GoT Python dependencies.
+# Install:  pip install -r requirements.txt
+#
+# Verified (2026-11-23, Mac, Apple silicon) with:
+#   Python 3.13.18, numpy 2.5.5, torch 2.15.0   (conda env "smallgot")
+#   Python 3.14.2,  numpy 2.4.2                 (numpy-only parts)
+#
+# Versions are lower bounds, not exact pins: on a CUDA machine install torch with the
+# command from https://pytorch.org/get-started/locally/ so the CUDA build matches the GPU.
+#
+# The official V2V-GoT evaluation script needs a separate environment (cv2, AB3DMOT,
+# opencood): see Data/DMSTrack docs/SETUP.md steps 1-4.
+
+numpy>=1.24
+torch>=2.0   # only needed for smallgot/data/torch_dataset.py and model training
+pytest>=8.0  # model unit tests (tests/)

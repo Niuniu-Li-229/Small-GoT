@@ -1,7 +1,8 @@
 import pytest
 import torch
 
-from smallgot.data import FakeDataset, collate_samples, make_fake_sample
+from smallgot.data.collate import collate_samples
+from smallgot.data.fake import FakeDataset, make_fake_sample
 from smallgot.interface import InterfaceError, validate_batch, validate_sample
 
 
