@@ -1,7 +1,8 @@
-"""Summarize S1 / S3 runs and test whether S3 beats S1 on Q9 L2 (test split).
+"""Summarize two experiments' runs and test whether B beats A on Q9 L2 (test split). Default S1 vs S3.
 
-    python -m smallgot.training.compare --runs results            # committed results
+    python -m smallgot.training.compare --runs results            # committed results, S1 vs S3
     python -m smallgot.training.compare --runs runs --boot 2000   # local runs, faster
+    python -m smallgot.training.compare --pair results/s3 runs/s5 # S3 vs S5 (names or paths)
 
 Reads ``<runs>/<model>/seed*/test_metrics.json`` and ``test_predictions.jsonl`` (written by
 ``smallgot.training.train``). Per-sample error = mean of the L2 at 1 s, 2 s and 3 s, the
@@ -31,20 +32,31 @@ import numpy as np
 
 WAYPOINTS = [1, 3, 5]  # 1 s, 2 s, 3 s (0.5 s spacing)
 SUMMARY_KEYS = ["test_q9_l2_1s", "test_q9_l2_2s", "test_q9_l2_3s", "test_q9_l2_avg",
-                "test_q8_speed_acc", "test_q8_steer_acc"]
+                "test_q8_speed_acc", "test_q8_steer_acc", "test_q8_l1"]
+
+
+def run_dir(runs: Path, model: str) -> Path:
+    """`model` is an experiment name under `runs` (e.g. "s3") or a path to its folder of seed*/ runs."""
+    p = Path(model)
+    return p if p.is_dir() and any(p.glob("seed*")) else runs / model
+
+
+def label(model: str) -> str:
+    return Path(model).name.upper()
 
 
 def summarize(runs: Path, models=("s1", "s3")) -> list[str]:
     """Mean +- std over seeds of the test metrics."""
     lines = []
     for model in models:
-        files = sorted((runs / model).glob("seed*/test_metrics.json"))
+        files = sorted(run_dir(runs, model).glob("seed*/test_metrics.json"))
+        model = label(model).lower()
         if not files:
             lines.append(f"{model.upper()}: no finished seeds")
             continue
         data = [json.loads(p.read_text()) for p in files]
         lines.append(f"{model.upper()}  seeds {[p.parent.name for p in files]}  "
-                     f"best epochs {[d['best_epoch'] for d in data]}")
+                     f"best epochs {[d.get('best_epoch', '-') for d in data]}")  # '-': not trained (S5)
         for k in SUMMARY_KEYS:
             vals = [d[k] for d in data if k in d]
             if vals:
@@ -114,30 +126,33 @@ def _fmt_p(p: float, n_boot: int) -> str:
     return f"< {1 / n_boot:g}" if p == 0 else f"= {p:.4f}"
 
 
-def compare(runs: Path, n_boot: int = 10000, seed: int = 0) -> list[str]:
+def compare(runs: Path, n_boot: int = 10000, seed: int = 0, a: str = "s1", b: str = "s3") -> list[str]:
+    """Tests of A - B on the per-sample Q9 L2 avg (positive = B better). Default: S1 vs S3."""
     gt = load_ground_truth()
     keys = sorted(gt)
     scen = np.array([k[0] for k in keys])
     scenarios = sorted(set(scen.tolist()))
     groups = [np.flatnonzero(scen == s) for s in scenarios]
+    A, B = label(a), label(b)
     errs = {}
     lines = []
-    for model in ("s1", "s3"):
-        files = sorted((runs / model).glob("seed*/test_predictions.jsonl"))
+    for model in (a, b):
+        folder = run_dir(runs, model)
+        files = sorted(folder.glob("seed*/test_predictions.jsonl"))
         if not files:
-            raise FileNotFoundError(f"no predictions under {runs / model}")
+            raise FileNotFoundError(f"no predictions under {folder}")
         errs[model] = np.stack([per_sample_errors(f, gt, keys) for f in files])  # [seeds, N]
-        lines.append(f"{model.upper()}: {len(files)} seeds, per-seed Q9 L2 avg = "
+        lines.append(f"{label(model)}: {len(files)} seeds, per-seed Q9 L2 avg = "
                      + ", ".join(f"{e.mean():.3f}" for e in errs[model]))
 
-    s1, s3 = errs["s1"].mean(0), errs["s3"].mean(0)
+    s1, s3 = errs[a].mean(0), errs[b].mean(0)  # s1 = A, s3 = B
     d = s1 - s3
     rng = np.random.default_rng(seed)
     lines += [
         "",
         f"N = {len(d)} test samples, {len(scenarios)} scenarios",
-        f"Seed-averaged Q9 L2 avg: S1 {s1.mean():.3f} m, S3 {s3.mean():.3f} m; "
-        f"S1 - S3 = {d.mean():.3f} m ({d.mean() / s1.mean():.1%} of S1); S3 better on {np.mean(d > 0):.1%} of samples",
+        f"Seed-averaged Q9 L2 avg: {A} {s1.mean():.3f} m, {B} {s3.mean():.3f} m; "
+        f"{A} - {B} = {d.mean():.3f} m ({d.mean() / s1.mean():.1%} of {A}); {B} better on {np.mean(d > 0):.1%} of samples",
     ]
 
     lo, hi, p = cluster_bootstrap(d, groups, n_boot, rng)
@@ -147,44 +162,48 @@ def compare(runs: Path, n_boot: int = 10000, seed: int = 0) -> list[str]:
     keep = [g for i, g in enumerate(groups) if i != worst]
     idx = np.concatenate(keep)
     lo2, hi2, p2 = cluster_bootstrap(d, keep, n_boot, rng)
-    lines.append(f"    without scenario {scenarios[worst]}: S1 {s1[idx].mean():.3f}, S3 {s3[idx].mean():.3f}, "
+    lines.append(f"    without scenario {scenarios[worst]}: {A} {s1[idx].mean():.3f}, {B} {s3[idx].mean():.3f}, "
                  f"diff {d[idx].mean():.3f} m ({d[idx].mean() / s1[idx].mean():.1%}), "
                  f"95% CI [{lo2:.3f}, {hi2:.3f}], p {_fmt_p(p2, n_boot)}")
 
     k = sum(s1[g].mean() > s3[g].mean() for g in groups)
     m = len(groups)
     tail = sum(math.comb(m, i) for i in range(max(k, m - k), m + 1)) / 2 ** m
-    lines += ["", f"[2] Sign test over scenarios: S3 better in {k}/{m}, two-sided exact p = {min(1.0, 2 * tail):.4f}"]
+    lines += ["", f"[2] Sign test over scenarios: {B} better in {k}/{m}, two-sided exact p = {min(1.0, 2 * tail):.4f}"]
     for s, g in zip(scenarios, groups):
-        lines.append(f"    scenario {s:2d} (n={len(g):4d}): S1 {s1[g].mean():6.3f}  S3 {s3[g].mean():6.3f}  "
+        lines.append(f"    scenario {s:2d} (n={len(g):4d}): {A} {s1[g].mean():6.3f}  {B} {s3[g].mean():6.3f}  "
                      f"diff {s1[g].mean() - s3[g].mean():+.3f}")
 
     z, pw, nw = wilcoxon_signed_rank(d)
     lines += ["", f"[3] Wilcoxon signed-rank over samples (reference only, samples are correlated): "
                   f"n={nw}, z={z:.2f}, p={pw:.2e}"]
 
-    a, b = errs["s1"].mean(1), errs["s3"].mean(1)
-    pooled = np.concatenate([a, b])
-    obs = a.mean() - b.mean()
-    splits = list(itertools.combinations(range(len(pooled)), len(a)))
+    ma, mb = errs[a].mean(1), errs[b].mean(1)
+    pooled = np.concatenate([ma, mb])
+    obs = ma.mean() - mb.mean()
+    splits = list(itertools.combinations(range(len(pooled)), len(ma)))
     diffs = [pooled[list(c)].mean() - np.delete(pooled, list(c)).mean() for c in splits]
     p_perm = float(np.mean([abs(x) >= abs(obs) - 1e-12 for x in diffs]))
     sd = lambda x: x.std(ddof=1) if len(x) > 1 else 0.0  # noqa: E731
-    lines += ["", f"[4] Seed-level exact permutation ({len(splits)} splits): S1 {a.mean():.3f} +- {sd(a):.3f}, "
-                  f"S3 {b.mean():.3f} +- {sd(b):.3f}, two-sided p = {p_perm:.3f} "
+    lines += ["", f"[4] Seed-level exact permutation ({len(splits)} splits): {A} {ma.mean():.3f} +- {sd(ma):.3f}, "
+                  f"{B} {mb.mean():.3f} +- {sd(mb):.3f}, two-sided p = {p_perm:.3f} "
                   f"(smallest possible p = {2 / len(splits):.3f})"]
     return lines
 
 
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--runs", default="results", help="directory with s1/ and s3/ run folders")
+    p.add_argument("--runs", default="results", help="directory with one folder of seed*/ runs per experiment")
+    p.add_argument("--pair", nargs=2, default=["s1", "s3"], metavar=("A", "B"),
+                   help="experiments to compare, as names under --runs or paths (default: s1 s3)")
     p.add_argument("--boot", type=int, default=10000, help="bootstrap repetitions")
     p.add_argument("--out", default=None, help="also write the report to this file")
     args = p.parse_args(argv)
     runs = Path(args.runs)
-    lines = ["== Test metrics (mean +- std over seeds) ==", *summarize(runs), "",
-             "== S1 vs S3 statistical tests (Q9 L2 avg, test split) ==", *compare(runs, args.boot)]
+    a, b = args.pair
+    lines = ["== Test metrics (mean +- std over seeds) ==", *summarize(runs, (a, b)), "",
+             f"== {label(a)} vs {label(b)} statistical tests (Q9 L2 avg, test split) ==",
+             *compare(runs, args.boot, a=a, b=b)]
     text = "\n".join(lines)
     print(text)
     if args.out:

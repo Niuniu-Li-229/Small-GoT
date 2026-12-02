@@ -1,0 +1,41 @@
+{
+  "model": "s5",
+  "seed": 0,
+  "source_checkpoint": "results/s3/seed0/best.pt",
+  "parameters": 844333,
+  "device": "cpu",
+  "model_config": {
+    "encoder": {
+      "kind": "transformer",
+      "d_model": 128,
+      "num_layers": 3,
+      "num_heads": 4,
+      "ff_dim": 256,
+      "dropout": 0.1,
+      "pos_scale": 0.02,
+      "size_scale": 0.2
+    },
+    "head": {
+      "hidden": 128,
+      "num_layers": 1
+    },
+    "loss_weights": {
+      "q1": 1.0,
+      "q2": 1.0,
+      "q3": 1.0,
+      "q4": 1.0,
+      "q5": 1.0,
+      "q6": 1.0,
+      "q7": 1.0,
+      "q8": 1.0,
+      "q9": 1.0
+    },
+    "teacher_forcing": true,
+    "obj_threshold": 0.5,
+    "context_mode": "objects",
+    "q4_rule_merge": false,
+    "q7_rule_merge": false,
+    "cav_match_radius": 3.0,
+    "graph": "simplified_prediction"
+  }
+}

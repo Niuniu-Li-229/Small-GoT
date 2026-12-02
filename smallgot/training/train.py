@@ -103,10 +103,13 @@ def evaluate(model: nn.Module, loader: DataLoader, device: torch.device, other_c
         for k, v in q9_l2_sums(out["q9_traj"], mb.labels["q9"]["traj"]).items():
             sums[k] = sums.get(k, 0.0) + v
         if "q8_speed_logits" in out:
-            sums["q8_speed_acc"] = sums.get("q8_speed_acc", 0.0) + (
-                out["q8_speed_logits"].argmax(-1) == mb.labels["q8"]["speed"]).sum().item()
-            sums["q8_steer_acc"] = sums.get("q8_steer_acc", 0.0) + (
-                out["q8_steer_logits"].argmax(-1) == mb.labels["q8"]["steer"]).sum().item()
+            speed, steer = out["q8_speed_logits"].argmax(-1), out["q8_steer_logits"].argmax(-1)
+            gt_speed, gt_steer = mb.labels["q8"]["speed"], mb.labels["q8"]["steer"]
+            sums["q8_speed_acc"] = sums.get("q8_speed_acc", 0.0) + (speed == gt_speed).sum().item()
+            sums["q8_steer_acc"] = sums.get("q8_steer_acc", 0.0) + (steer == gt_steer).sum().item()
+            # Paper's Q8 metric: |speed index error| + |steering index error| per sample.
+            sums["q8_l1"] = sums.get("q8_l1", 0.0) + (
+                (speed - gt_speed).abs() + (steer - gt_steer).abs()).sum().item()
         n += mb.batch_size
     per_sample = {k for k in sums if k.startswith(("q9_l2_", "q8_"))}
     return {k: v / (n if k in per_sample else batches) for k, v in sums.items()}
@@ -157,6 +160,9 @@ def train(
         dataset_kwargs: passed to TorchSmallGoT, e.g. {"own_sensors_only": True} for S2.
     """
     cfg = cfg or TrainConfig()
+    if s3_config is not None and s3_config.graph == "simplified_prediction":
+        raise ValueError("S5 (simplified prediction) is not trained: it tests the S3 checkpoints, "
+                         "see smallgot.training.s5")
     dataset_kwargs = dataset_kwargs or {}
     other_cav = not dataset_kwargs.get("own_sensors_only", False)
     device = resolve_device(cfg.device)
