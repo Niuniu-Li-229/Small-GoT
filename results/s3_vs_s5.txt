@@ -1,0 +1,41 @@
+== Test metrics (mean +- std over seeds) ==
+S3  seeds ['seed0', 'seed1', 'seed2']  best epochs [23, 14, 15]
+  test_q9_l2_1s        1.384 +- 0.118   per seed: 1.327, 1.519, 1.304
+  test_q9_l2_2s        2.726 +- 0.318   per seed: 2.465, 3.080, 2.632
+  test_q9_l2_3s        4.174 +- 0.362   per seed: 3.862, 4.572, 4.088
+  test_q9_l2_avg       2.761 +- 0.263   per seed: 2.551, 3.057, 2.675
+  test_q8_speed_acc    0.821 +- 0.030   per seed: 0.850, 0.789, 0.825
+  test_q8_steer_acc    0.954 +- 0.008   per seed: 0.959, 0.958, 0.945
+S5  seeds ['seed0', 'seed1', 'seed2']  best epochs ['-', '-', '-']
+  test_q9_l2_1s        1.383 +- 0.118   per seed: 1.325, 1.518, 1.305
+  test_q9_l2_2s        2.723 +- 0.320   per seed: 2.459, 3.079, 2.630
+  test_q9_l2_3s        4.170 +- 0.366   per seed: 3.854, 4.571, 4.085
+  test_q9_l2_avg       2.759 +- 0.266   per seed: 2.546, 3.056, 2.673
+  test_q8_speed_acc    0.822 +- 0.031   per seed: 0.851, 0.789, 0.825
+  test_q8_steer_acc    0.955 +- 0.006   per seed: 0.960, 0.957, 0.947
+  test_q8_l1           0.241 +- 0.039   per seed: 0.200, 0.277, 0.244
+
+== S3 vs S5 statistical tests (Q9 L2 avg, test split) ==
+S3: 3 seeds, per-seed Q9 L2 avg = 2.551, 3.057, 2.675
+S5: 3 seeds, per-seed Q9 L2 avg = 2.546, 3.056, 2.673
+
+N = 3446 test samples, 9 scenarios
+Seed-averaged Q9 L2 avg: S3 2.761 m, S5 2.759 m; S3 - S5 = 0.003 m (0.1% of S3); S5 better on 54.9% of samples
+
+[1] Scenario-cluster bootstrap (10000 reps): diff 0.003 m, 95% CI [-0.002, 0.010], two-sided p = 0.3174
+    without scenario 1: S3 2.623, S5 2.622, diff 0.001 m (0.0%), 95% CI [-0.002, 0.007], p = 0.7118
+
+[2] Sign test over scenarios: S5 better in 3/9, two-sided exact p = 0.5078
+    scenario  0 (n= 234): S3  2.353  S5  2.354  diff -0.001
+    scenario  1 (n= 168): S3  5.454  S5  5.423  diff +0.031
+    scenario  2 (n= 228): S3  2.608  S5  2.613  diff -0.005
+    scenario  3 (n= 336): S3  4.390  S5  4.367  diff +0.023
+    scenario  4 (n= 300): S3  0.967  S5  0.967  diff -0.000
+    scenario  5 (n= 560): S3  3.178  S5  3.178  diff +0.000
+    scenario  6 (n= 548): S3  1.994  S5  1.998  diff -0.004
+    scenario  7 (n= 382): S3  6.659  S5  6.660  diff -0.001
+    scenario  8 (n= 690): S3  0.394  S5  0.394  diff -0.000
+
+[3] Wilcoxon signed-rank over samples (reference only, samples are correlated): n=3446, z=8.46, p=2.72e-17
+
+[4] Seed-level exact permutation (20 splits): S3 2.761 +- 0.263, S5 2.759 +- 0.266, two-sided p = 0.700 (smallest possible p = 0.100)

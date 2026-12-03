@@ -7,6 +7,7 @@ ego(t) frame, so evaluation code can treat answers and labels the same way:
     q1..q4: {"pos": [B, 3, 2], "valid": [B, 3]}
     q5, q7: {"pos", "valid", "motion": [B, 3] (-1 = none), "future_3s": [B, 3, 2]}
     q6:     {"notable": [B], "motion": [B], "pos": [B, 2], "future_3s": [B, 2]}
+            (q6 and q7 are absent when the graph skips them: S5, simplified prediction)
     q8:     {"speed": [B], "steer": [B]}
     q9:     {"traj": [B, 6, 2]}
 
@@ -85,16 +86,18 @@ def s3_answers(out: Mapping[str, Tensor], batch: ModelBatch, threshold: float = 
         answers[q], idx = _objects(frame, torch.sigmoid(out[f"{q}_logit"]), det_xy, valid, threshold)
         if q == "q4":
             q4_index = idx
-    # Q5 and Q7 describe the Q4 objects.
+    # Q5 and Q7 describe the Q4 objects. Nodes the graph skipped (Q6, Q7 in S5) are left out.
     for q in ("q5", "q7"):
-        answers[q] = _predictions(frame, answers["q4"], q4_index, out[f"{q}_motion_logits"], out[f"{q}_future"])
+        if f"{q}_future" in out:
+            answers[q] = _predictions(frame, answers["q4"], q4_index, out[f"{q}_motion_logits"], out[f"{q}_future"])
     has = batch.encoder["other_cav_valid"]  # False only without another CAV (S2)
-    answers["q6"] = {
-        "notable": ((torch.sigmoid(out["q6_notable_logit"]) > threshold) & has).long(),
-        "motion": torch.where(has, out["q6_motion_logits"].argmax(-1), -1),
-        "pos": frame.points_to_ego(batch.encoder["other_cav_state"][:, CURRENT, :2]) * has.unsqueeze(-1),
-        "future_3s": frame.points_to_ego(out["q6_future"]) * has.unsqueeze(-1),
-    }
+    if "q6_notable_logit" in out:
+        answers["q6"] = {
+            "notable": ((torch.sigmoid(out["q6_notable_logit"]) > threshold) & has).long(),
+            "motion": torch.where(has, out["q6_motion_logits"].argmax(-1), -1),
+            "pos": frame.points_to_ego(batch.encoder["other_cav_state"][:, CURRENT, :2]) * has.unsqueeze(-1),
+            "future_3s": frame.points_to_ego(out["q6_future"]) * has.unsqueeze(-1),
+        }
     answers["q8"] = {"speed": out["q8_speed_logits"].argmax(-1), "steer": out["q8_steer_logits"].argmax(-1)}
     answers["q9"] = {"traj": frame.points_to_ego(out["q9_traj"])}
     return answers

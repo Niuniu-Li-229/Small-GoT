@@ -31,6 +31,11 @@ PARAM_MATCH_TOLERANCE = 0.10
 
 GOT_NODES = ("q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9")
 
+# Reasoning graphs (V2V-GoT Fig. 4). "full" = S3; "simplified_prediction" = S5 (Fig. 4c: Q6 and
+# Q7 are skipped and Q8 reads Q5's answer; test-time only, on the S3 weights, as in the paper).
+# "simplified_perception" (S4, Fig. 4b) is not implemented yet.
+GRAPHS = ("full", "simplified_prediction")
+
 
 @dataclass
 class HeadConfig:
@@ -76,6 +81,9 @@ class S3Config:
     q4_rule_merge: bool = False  # Q4 = Q1 OR Q3
     q7_rule_merge: bool = False  # Q7 = Q5, except the detection at the other CAV takes Q6's answer
     cav_match_radius: float = 3.0  # metres; detection-to-CAV match used by the Q7 rule
+    # Which reasoning graph forward() runs (see GRAPHS). Every graph builds the same modules, so
+    # S3 checkpoints load unchanged into a "simplified_prediction" model.
+    graph: str = "full"
 
 
 def matched_s1_config(s3: S3Config | None = None, head_layers: int = 2) -> S1Config:

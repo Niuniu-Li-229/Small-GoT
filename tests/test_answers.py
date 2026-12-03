@@ -42,6 +42,15 @@ def test_s3_answers_have_label_structure():
         assert (answers[q]["motion"][~answers[q]["valid"]] == -1).all()
 
 
+def test_s5_answers_leave_out_q6_and_q7():
+    model = SmallGoT(S3Config(encoder=SMALL_ENC, head=HeadConfig(hidden=32), graph="simplified_prediction")).eval()
+    batch = make_batch()
+    mb = prepare_batch(batch)
+    answers = model.to_answers(model(mb), mb)
+    labels = {k: v for k, v in batch["labels"].items() if not k.startswith("det_") and k not in ("q6", "q7")}
+    assert _shapes(answers) == _shapes(labels)
+
+
 def test_oracle_outputs_reproduce_labels_in_ego_frame():
     """Outputs equal to the (asker-frame) labels must come back as the ego-frame labels."""
     model = SmallGoT(S3Config(encoder=SMALL_ENC, head=HeadConfig(hidden=32))).eval()

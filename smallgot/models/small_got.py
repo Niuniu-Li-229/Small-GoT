@@ -32,6 +32,13 @@ include duplicates from the two CAVs) and every detection above ``obj_threshold`
 The per-detection classifiers are trained on the per-detection labels in both modes.
 
 All positions are in the ModelBatch frame (the asker frame by default), in metres.
+
+``S3Config.graph`` picks the reasoning graph that ``forward`` runs:
+
+* ``"full"`` (S3, Fig. 4a): the graph above.
+* ``"simplified_prediction"`` (S5, Fig. 4c): Q6 and Q7 are skipped and Q8 reads Q5's answer in
+  place of Q7's (same encoding: Q5 and Q7 both describe the Q4 objects). As in the paper this is
+  a test-time change on the S3 weights; the modules are the same, so S3 checkpoints load as is.
 """
 
 from __future__ import annotations
@@ -44,7 +51,7 @@ from torch import Tensor, nn
 
 from smallgot.models.adapter import ModelBatch
 from smallgot.models.answers import s3_answers, select_objects
-from smallgot.models.config import S3Config
+from smallgot.models.config import GRAPHS, S3Config
 from smallgot.models.constants import CURRENT, MATCH_DIST, NUM_MOTION, NUM_SPEED, NUM_STEER, NUM_WAYPOINTS
 from smallgot.models.direct_planner import l2_displacement, mlp_head
 from smallgot.models.encoder import EncodedScene, SceneEncoder
@@ -134,6 +141,8 @@ class SmallGoT(nn.Module):
         self.config = cfg = config or S3Config()
         if cfg.context_mode not in ("objects", "detections"):
             raise ValueError(f"unknown context_mode {cfg.context_mode!r}")
+        if cfg.graph not in GRAPHS:
+            raise ValueError(f"unknown graph {cfg.graph!r} (expected one of {GRAPHS})")
         enc = cfg.encoder
         d, h, p = enc.d_model, cfg.head, enc.dropout
         self.pos_scale = enc.pos_scale
@@ -207,28 +216,32 @@ class SmallGoT(nn.Module):
         y5 = self.q5_head(per_det(tok, plan_n, q4.unsqueeze(-1), pooled4))
         out["q5_motion_logits"], out["q5_future"] = y5[..., :M], self._offset(det_xy, y5[..., M:])
 
-        # Q6 <- Q4 (+ the other CAV's plan, inside F): is the other CAV notable, motion, 3 s position.
-        y6 = self.q6_head(torch.cat([e.cav_token, e.scene, pooled4], -1))
-        plan_end = batch.encoder["other_cav_plan"][:, -1]
-        out["q6_notable_logit"] = y6[:, 0]
-        out["q6_motion_logits"] = y6[:, 1:1 + M]
-        out["q6_future"] = self._offset(plan_end, y6[:, 1 + M:])
-
-        # Q7 <- plan + Q5 + Q6.
         q5_ans = self._object_answer(lab, out, "q5", q4, det_xy)
-        q6_ans = self._q6_answer(lab, out, e, det_xy)
-        if self.q7_head is None:
-            out.update(self._q7_rule(out, e, det_xy, batch.encoder["other_cav_state"][:, CURRENT, :2]))
+        if self.config.graph == "simplified_prediction":
+            # Fig. 4c: no Q6 / Q7; Q8 reads Q5's answer.
+            pred_ans = q5_ans
         else:
-            cav_xy = batch.encoder["other_cav_state"][:, CURRENT, :2]
-            offset = (det_xy - cav_xy.unsqueeze(1)) * self.pos_scale * e.cav_valid.view(-1, 1, 1)
-            y7 = self.q7_head(per_det(tok, plan_n, q5_ans, q6_ans, offset))
-            out["q7_motion_logits"], out["q7_future"] = y7[..., :M], self._offset(det_xy, y7[..., M:])
+            # Q6 <- Q4 (+ the other CAV's plan, inside F): is the other CAV notable, motion, 3 s position.
+            y6 = self.q6_head(torch.cat([e.cav_token, e.scene, pooled4], -1))
+            plan_end = batch.encoder["other_cav_plan"][:, -1]
+            out["q6_notable_logit"] = y6[:, 0]
+            out["q6_motion_logits"] = y6[:, 1:1 + M]
+            out["q6_future"] = self._offset(plan_end, y6[:, 1 + M:])
 
-        # Q8 <- plan + Q7: pool the answers of the flagged objects.
-        q7_ans = self._object_answer(lab, out, "q7", q4, det_xy)
-        flag7 = q7_ans[..., 0] > 0.5
-        f = self.q8_embed(torch.cat([q7_ans[..., 1:], det_xy * self.pos_scale], -1))
+            # Q7 <- plan + Q5 + Q6.
+            q6_ans = self._q6_answer(lab, out, e, det_xy)
+            if self.q7_head is None:
+                out.update(self._q7_rule(out, e, det_xy, batch.encoder["other_cav_state"][:, CURRENT, :2]))
+            else:
+                cav_xy = batch.encoder["other_cav_state"][:, CURRENT, :2]
+                offset = (det_xy - cav_xy.unsqueeze(1)) * self.pos_scale * e.cav_valid.view(-1, 1, 1)
+                y7 = self.q7_head(per_det(tok, plan_n, q5_ans, q6_ans, offset))
+                out["q7_motion_logits"], out["q7_future"] = y7[..., :M], self._offset(det_xy, y7[..., M:])
+            pred_ans = self._object_answer(lab, out, "q7", q4, det_xy)
+
+        # Q8 <- plan + Q7 (Q5 in the simplified prediction graph): pool the answers of the flagged objects.
+        flag7 = pred_ans[..., 0] > 0.5
+        f = self.q8_embed(torch.cat([pred_ans[..., 1:], det_xy * self.pos_scale], -1))
         mean7 = pool_flagged(f, flag7.float())
         y8 = self.q8_head(torch.cat([e.scene, plan, masked_max(f, flag7), mean7], -1))
         out["q8_speed_logits"], out["q8_steer_logits"] = y8[:, :NUM_SPEED], y8[:, NUM_SPEED:]
@@ -329,23 +342,28 @@ class SmallGoT(nn.Module):
     # --------------------------------------------------------------------- loss
 
     def compute_loss(self, out: Mapping[str, Tensor], batch: ModelBatch) -> dict[str, Tensor]:
-        """Weighted sum of the node losses. Also returns each node loss and Q9 L2 (m)."""
+        """Weighted sum of the node losses. Also returns each node loss and Q9 L2 (m).
+
+        Nodes the graph skips (Q6 and Q7 in the simplified prediction graph) have no loss.
+        """
         lab = batch.labels
         valid = out["det_valid"]
         losses: dict[str, Tensor] = {}
+        full = self.config.graph == "full"
 
         for q in ("q1", "q2", "q3") + (("q4",) if self.q4_head is not None else ()):
             losses[q] = bce(out[f"{q}_logit"], lab[f"det_{q}"], valid)
 
-        for q in ("q5",) + (("q7",) if self.q7_head is not None else ()):
+        for q in ("q5",) + (("q7",) if full and self.q7_head is not None else ()):
             pos = (lab[f"det_{q}"] > 0) & valid
             losses[q] = (ce(out[f"{q}_motion_logits"], lab[f"det_{q}_motion"], pos & (lab[f"det_{q}_motion"] >= 0))
                          + point_l2(out[f"{q}_future"], lab[f"det_{q}_future_3s"], pos))
 
-        has = batch.encoder["other_cav_valid"]
-        losses["q6"] = (bce(out["q6_notable_logit"], lab["q6"]["notable"], has)
-                        + ce(out["q6_motion_logits"], lab["q6"]["motion"], has & (lab["q6"]["motion"] >= 0))
-                        + point_l2(out["q6_future"], lab["q6"]["future_3s"], has))
+        if full:
+            has = batch.encoder["other_cav_valid"]
+            losses["q6"] = (bce(out["q6_notable_logit"], lab["q6"]["notable"], has)
+                            + ce(out["q6_motion_logits"], lab["q6"]["motion"], has & (lab["q6"]["motion"] >= 0))
+                            + point_l2(out["q6_future"], lab["q6"]["future_3s"], has))
 
         every = torch.ones_like(lab["q8"]["speed"], dtype=torch.bool)
         losses["q8"] = (ce(out["q8_speed_logits"], lab["q8"]["speed"], every)
