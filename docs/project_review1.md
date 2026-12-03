@@ -17,7 +17,6 @@
 | F3 | The Q8 head is much weaker than its inputs allow (82% vs 99.2% speed accuracy); this costs Q9 about 0.5 m | Training setup | S3 (main result), S4, S5 |
 | F4 | Q8 relies on the encoder's scene summary and ignores the answer passed from Q7 | Measured behaviour | S5, the "does the chain matter" story |
 | F5 | There is no Q4 F1 code in the repo | Pipeline gap | S4 (its main metric) |
-| F6 | Practical issues: data setup instructions, Mac GPU crash on older macOS | Setup | Anyone reproducing |
 
 The S1 vs S3 main result (S3 2.76 m vs S1 4.85 m Q9 L2) is **not** contradicted by any of these. F3 suggests S3 could be even better, and F2 is about how well the ablations can be interpreted.
 
@@ -113,12 +112,6 @@ print(sum(ans[(t, a, 15)] == ans[(t, a, 17)] for t, a in keys), "/", len(keys))
 - The plan's main S4 metric is Q4 F1, compared between S3 and S4.
 - The 66.5% Q4 F1 in `model_results.md` §3.3 was a one-off calculation; no code for it exists in `smallgot/`, `tools/` or `tests/`, and `evaluate()` reports only Q9 L2 and Q8 metrics.
 - The paper's matching rule (V2V-LLM supplementary §9): a predicted object counts as correct if its centre is within 4 m of a ground-truth object's centre; answers list at most 3 objects. An internal version should follow the official script's matching exactly, so the official numbers line up with it.
-
-### F6. Practical issues (setup)
-
-- **Data setup:** step 2 of `data_interface.md` §1.1 (`unzip` inside `Data/`) puts the features zip's folders in `Data/<method>/` instead of `Data/DMSTrack/V2V4Real/official_models/<method>/`, so the checks fail with `0000_gt.npy` not found. Moving `no_fusion_keep_all/` and `train_no_fusion_keep_all/` into `official_models/` fixes it. The label zip already unpacks to the right place.
-- **Mac GPU:** with torch 2.15 on macOS 14.5, any MPS linear layer crashes (`MPSNDArray arrayViewWithShape:strides: unrecognized selector`). Use `--device cpu` there (training about 1 min per epoch); after upgrading macOS, MPS works and gives results bit-identical to CPU.
-- **Python:** if `python3` resolves to a pyenv shim even after `conda activate`, call the env's interpreter directly.
 
 ---
 
