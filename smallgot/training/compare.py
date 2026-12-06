@@ -4,9 +4,16 @@
     python -m smallgot.training.compare --runs runs --boot 2000   # local runs, faster
     python -m smallgot.training.compare --pair results/s3 runs/s5 # S3 vs S5 (names or paths)
 
+    python -m smallgot.training.compare --runs results --l2 official   # the paper's L2 definition
+
 Reads ``<runs>/<model>/seed*/test_metrics.json`` and ``test_predictions.jsonl`` (written by
-``smallgot.training.train``). Per-sample error = mean of the L2 at 1 s, 2 s and 3 s, the
-paper's "avg". Needs the test split of the downloaded data for the ground truth.
+``smallgot.training.train``). Needs the test split of the downloaded data for the ground truth.
+
+Two definitions of the Q9 L2 at 1 / 2 / 3 s (``--l2``); "avg" is the mean of the three in both:
+  * ``point`` (default, what ``train.py`` logs): the error of the single waypoint at 1, 2 or 3 s.
+  * ``official`` (the official evaluation script, ``evaluate_future_trajectory``): the mean
+    error over all waypoints up to 1, 2 or 3 s (the first 2, 4 or 6 waypoints). Use this one
+    when comparing with the papers.
 
 Tests (S1 - S3; numpy only):
   1. Primary: paired per-sample difference (each model averaged over its seeds) with a
@@ -31,6 +38,7 @@ from pathlib import Path
 import numpy as np
 
 WAYPOINTS = [1, 3, 5]  # 1 s, 2 s, 3 s (0.5 s spacing)
+L2_DEFINITIONS = ("point", "official")
 SUMMARY_KEYS = ["test_q9_l2_1s", "test_q9_l2_2s", "test_q9_l2_3s", "test_q9_l2_avg",
                 "test_q8_speed_acc", "test_q8_steer_acc", "test_q8_l1"]
 
@@ -78,7 +86,17 @@ def load_ground_truth() -> dict[tuple, np.ndarray]:
     return gt
 
 
-def per_sample_errors(pred_file: Path, gt: dict, keys: list) -> np.ndarray:
+def horizon_errors(err: np.ndarray, l2: str = "point") -> np.ndarray:
+    """[..., 6] per-waypoint L2 -> [..., 3] L2 at 1 / 2 / 3 s under the chosen definition."""
+    if l2 == "point":
+        return err[..., WAYPOINTS]
+    if l2 == "official":
+        return np.stack([err[..., :w + 1].mean(-1) for w in WAYPOINTS], -1)
+    raise ValueError(f"unknown L2 definition {l2!r} (expected one of {L2_DEFINITIONS})")
+
+
+def per_sample_errors(pred_file: Path, gt: dict, keys: list, l2: str = "point", horizons: bool = False) -> np.ndarray:
+    """Per-sample Q9 L2 avg [N], or [N, 3] (1 / 2 / 3 s) with ``horizons``."""
     pred = {}
     with open(pred_file) as f:
         for line in f:
@@ -86,7 +104,8 @@ def per_sample_errors(pred_file: Path, gt: dict, keys: list) -> np.ndarray:
             pred[(r["scenario"], r["t"], r["asker"])] = np.asarray(r["answers"]["q9"]["traj"])
     if set(pred) != set(keys):
         raise ValueError(f"{pred_file}: predictions do not cover exactly the test samples")
-    return np.array([np.linalg.norm(pred[k] - gt[k], axis=-1)[WAYPOINTS].mean() for k in keys])
+    h = horizon_errors(np.stack([np.linalg.norm(pred[k] - gt[k], axis=-1) for k in keys]), l2)
+    return h if horizons else h.mean(-1)
 
 
 def cluster_bootstrap(d: np.ndarray, groups: list[np.ndarray], n_boot: int, rng) -> tuple[float, float, float]:
@@ -126,7 +145,8 @@ def _fmt_p(p: float, n_boot: int) -> str:
     return f"< {1 / n_boot:g}" if p == 0 else f"= {p:.4f}"
 
 
-def compare(runs: Path, n_boot: int = 10000, seed: int = 0, a: str = "s1", b: str = "s3") -> list[str]:
+def compare(runs: Path, n_boot: int = 10000, seed: int = 0, a: str = "s1", b: str = "s3",
+            l2: str = "point") -> list[str]:
     """Tests of A - B on the per-sample Q9 L2 avg (positive = B better). Default: S1 vs S3."""
     gt = load_ground_truth()
     keys = sorted(gt)
@@ -141,9 +161,16 @@ def compare(runs: Path, n_boot: int = 10000, seed: int = 0, a: str = "s1", b: st
         files = sorted(folder.glob("seed*/test_predictions.jsonl"))
         if not files:
             raise FileNotFoundError(f"no predictions under {folder}")
-        errs[model] = np.stack([per_sample_errors(f, gt, keys) for f in files])  # [seeds, N]
+        hor = np.stack([per_sample_errors(f, gt, keys, l2, horizons=True) for f in files])  # [seeds, N, 3]
+        errs[model] = hor.mean(-1)  # [seeds, N]
         lines.append(f"{label(model)}: {len(files)} seeds, per-seed Q9 L2 avg = "
                      + ", ".join(f"{e.mean():.3f}" for e in errs[model]))
+        if l2 != "point":  # the point definition's horizons are already in the summary above
+            per_seed = hor.mean(1)  # [seeds, 3]
+            sd = per_seed.std(0, ddof=1) if len(files) > 1 else np.zeros(3)
+            lines.append(f"    {l2} L2 1 s / 2 s / 3 s / avg: " + " / ".join(
+                f"{m:.3f} +- {e:.3f}" for m, e in zip([*per_seed.mean(0), per_seed.mean()],
+                                                      [*sd, per_seed.mean(1).std(ddof=1) if len(files) > 1 else 0.0])))
 
     s1, s3 = errs[a].mean(0), errs[b].mean(0)  # s1 = A, s3 = B
     d = s1 - s3
@@ -197,13 +224,19 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--pair", nargs=2, default=["s1", "s3"], metavar=("A", "B"),
                    help="experiments to compare, as names under --runs or paths (default: s1 s3)")
     p.add_argument("--boot", type=int, default=10000, help="bootstrap repetitions")
+    p.add_argument("--l2", default="point", choices=L2_DEFINITIONS,
+                   help="Q9 L2 definition: point (train.py) or official (the papers' evaluation script)")
     p.add_argument("--out", default=None, help="also write the report to this file")
     args = p.parse_args(argv)
     runs = Path(args.runs)
     a, b = args.pair
     lines = ["== Test metrics (mean +- std over seeds) ==", *summarize(runs, (a, b)), "",
              f"== {label(a)} vs {label(b)} statistical tests (Q9 L2 avg, test split) ==",
-             *compare(runs, args.boot, a=a, b=b)]
+             *compare(runs, args.boot, a=a, b=b, l2=args.l2)]
+    if args.l2 != "point":
+        lines[0] = "== Test metrics (mean +- std over seeds; test_metrics.json uses the point L2 definition) =="
+        lines.insert(lines.index(f"== {label(a)} vs {label(b)} statistical tests (Q9 L2 avg, test split) =="),
+                     f"L2 definition used below: {args.l2}")
     text = "\n".join(lines)
     print(text)
     if args.out:
