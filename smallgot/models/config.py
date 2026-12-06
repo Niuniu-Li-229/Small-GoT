@@ -81,6 +81,9 @@ class S3Config:
     q4_rule_merge: bool = False  # Q4 = Q1 OR Q3
     q7_rule_merge: bool = False  # Q7 = Q5, except the detection at the other CAV takes Q6's answer
     cav_match_radius: float = 3.0  # metres; detection-to-CAV match used by the Q7 rule
+    # Q8 reads own_plan through its own embedding instead of the one shared by Q1/Q3/Q4/Q5/Q7,
+    # whose gradients come mostly from the large Q5/Q7 losses. False = runs before 2026-12-06.
+    q8_own_plan_embed: bool = True
     # Which reasoning graph forward() runs (see GRAPHS). Every graph builds the same modules, so
     # S3 checkpoints load unchanged into a "simplified_prediction" model.
     graph: str = "full"

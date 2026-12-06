@@ -152,12 +152,15 @@ def train(
     out_dir: str | Path = "runs",
     max_steps: int | None = None,
     dataset_kwargs: dict | None = None,
+    eval_test: bool = True,
 ) -> dict[str, Any]:
     """Train one model with one seed. Returns the best validation and the test metrics.
 
     Args:
         max_steps: stop each epoch after this many batches (smoke runs only).
         dataset_kwargs: passed to TorchSmallGoT, e.g. {"own_sensors_only": True} for S2.
+        eval_test: False for tuning runs, so that settings are chosen on validation only
+            (writes val_metrics.json instead of the test outputs).
     """
     cfg = cfg or TrainConfig()
     if s3_config is not None and s3_config.graph == "simplified_prediction":
@@ -204,11 +207,12 @@ def train(
 
         val = evaluate(model, val_loader, device, other_cav)
         score = val[cfg.early_stop_metric.removeprefix("val_")]
-        improved = score < best
+        eligible = epoch >= cfg.min_epochs - 1  # epoch is 0-based
+        improved = eligible and score < best
         if improved:
             best, best_epoch, bad_epochs = score, epoch, 0
             torch.save(model.state_dict(), run_dir / "best.pt")
-        else:
+        elif eligible:
             bad_epochs += 1
         record = {"epoch": epoch, "time_s": round(time.time() - t0, 1), "lr": scheduler.get_last_lr()[0],
                   **{f"train_{k}": v / max(steps, 1) for k, v in sums.items()},
@@ -220,6 +224,12 @@ def train(
         if bad_epochs >= cfg.early_stop_patience:
             break
     log.close()
+
+    if not eval_test:
+        result = {"best_epoch": best_epoch, "val_" + cfg.early_stop_metric.removeprefix("val_"): best}
+        (run_dir / "val_metrics.json").write_text(json.dumps(result, indent=2))
+        print(f"[{model_name} seed{seed}] best epoch {best_epoch}; val {cfg.early_stop_metric} {best:.3f}")
+        return result
 
     model.load_state_dict(torch.load(run_dir / "best.pt", map_location=device))
     test_loader = make_loader("test", cfg, False, seed, **dataset_kwargs)

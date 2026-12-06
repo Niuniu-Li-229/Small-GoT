@@ -37,6 +37,7 @@
     "q4_rule_merge": false,
     "q7_rule_merge": false,
     "cav_match_radius": 3.0,
-    "graph": "simplified_prediction"
+    "graph": "simplified_prediction",
+    "q8_own_plan_embed": false
   }
 }

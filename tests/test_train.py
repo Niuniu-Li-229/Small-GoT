@@ -75,3 +75,24 @@ def test_s5_graph_is_never_trained():
 
     with pytest.raises(ValueError, match="not trained"):
         train("s3", s3_config=replace(SMALL, graph="simplified_prediction"))
+
+
+def test_min_epochs_and_validation_only_runs(tmp_path, monkeypatch):
+    """Early epochs are never selected; eval_test=False never touches the test split."""
+    import smallgot.training.train as train_mod
+    from smallgot.training.config import TrainConfig
+
+    splits = []
+
+    def fake_loader(split, cfg, shuffle, seed, **kw):
+        splits.append(split)
+        return [make_batch(seed=0), make_batch(seed=1)]
+
+    monkeypatch.setattr(train_mod, "make_loader", fake_loader)
+    cfg = TrainConfig(max_epochs=4, min_epochs=3, early_stop_patience=1, device="cpu")
+    res = train_mod.train("s1", seed=0, cfg=cfg, s3_config=SMALL, out_dir=tmp_path, eval_test=False)
+    assert res["best_epoch"] >= 2 and "test" not in splits
+    assert (tmp_path / "s1" / "seed0" / "val_metrics.json").exists()
+    assert not (tmp_path / "s1" / "seed0" / "test_metrics.json").exists()
+    lines = [json.loads(l) for l in (tmp_path / "s1" / "seed0" / "metrics.jsonl").read_text().splitlines()]
+    assert len(lines) >= 3 and not any(r["best"] for r in lines[:2])

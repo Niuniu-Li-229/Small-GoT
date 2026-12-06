@@ -173,6 +173,9 @@ class SmallGoT(nn.Module):
 
         # Planning (Q8-Q9).
         self.q8_embed = nn.Sequential(nn.Linear(M + 4, d), nn.GELU())  # Q7 answer: motion, 3 s pos, pos
+        # Q8's own view of own_plan (same input as plan_embed, separate weights; see S3Config).
+        self.q8_plan_embed = (nn.Sequential(nn.Linear(NUM_WAYPOINTS * 2, d), nn.GELU())
+                              if cfg.q8_own_plan_embed else None)
         self.q8_head = mlp_head(3 * d + d + 1, h, NUM_SPEED + NUM_STEER, p)  # scene, plan, mean, max, any
         self.q9_head = mlp_head(d + NUM_SPEED + NUM_STEER, h, NUM_WAYPOINTS * 2, p)
 
@@ -255,7 +258,9 @@ class SmallGoT(nn.Module):
         flag7 = pred_ans[..., 0] > 0.5
         f = self.q8_embed(torch.cat([pred_ans[..., 1:], det_xy * self.pos_scale], -1))
         mean7 = pool_flagged(f, flag7.float())
-        y8 = self.q8_head(torch.cat([e.scene, plan, masked_max(f, flag7), mean7], -1))
+        plan8 = (plan if self.q8_plan_embed is None
+                 else self.q8_plan_embed(batch.head_only["own_plan"].flatten(1) * self.pos_scale))
+        y8 = self.q8_head(torch.cat([e.scene, plan8, masked_max(f, flag7), mean7], -1))
         out["q8_speed_logits"], out["q8_steer_logits"] = y8[:, :NUM_SPEED], y8[:, NUM_SPEED:]
 
         # Q9 <- Q8 only (no own_plan).

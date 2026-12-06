@@ -97,10 +97,11 @@ def node_f1(node: str, gts, preds, threshold: float = DEFAULT_THRESHOLD) -> dict
     return (q4_f1 if node == "q4" else notable_f1)(gts, preds, threshold)
 
 
-def load_labels(nodes=NODES) -> dict[tuple, dict[str, np.ndarray]]:
+def load_labels(nodes=NODES, split: str = "test") -> dict[tuple, dict[str, np.ndarray]]:
+    """Label objects per (scenario, t, asker). Use split="val" for tuning, never "test"."""
     from smallgot.data import SmallGoTData
 
-    data = SmallGoTData("test")
+    data = SmallGoTData(split)
     out = {}
     for i in range(len(data)):
         s = data[i]

@@ -340,3 +340,24 @@ def test_legacy_option_feeds_the_plan_to_the_encoder():
     a = model(prepare_batch(batch), use_gt_context=True)
     b = model(prepare_batch(_with_cav_plan(batch, 5.0)), use_gt_context=True)
     assert not torch.allclose(a["q9_traj"], b["q9_traj"])  # through the encoder
+
+
+def test_q8_own_plan_embedding_is_separate():
+    """Q8 reads own_plan through its own embedding; the shared one no longer feeds Q8."""
+    model = _model()
+    assert model.q8_plan_embed is not None
+    batch = make_batch()
+    mb = prepare_batch(batch)
+    base = model(mb, use_gt_context=True)
+    with torch.no_grad():
+        for p in model.plan_embed.parameters():
+            p.add_(0.5)
+    shared = model(mb, use_gt_context=True)
+    torch.testing.assert_close(base["q8_speed_logits"], shared["q8_speed_logits"])  # Q7 answer is the label here
+    assert not torch.allclose(base["q1_logit"][base["det_valid"]], shared["q1_logit"][base["det_valid"]])
+    with torch.no_grad():
+        for p in model.q8_plan_embed.parameters():
+            p.add_(0.5)
+    assert not torch.allclose(shared["q8_speed_logits"], model(mb, use_gt_context=True)["q8_speed_logits"])
+    legacy = _model(q8_own_plan_embed=False)
+    assert legacy.q8_plan_embed is None
