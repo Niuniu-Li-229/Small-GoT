@@ -238,8 +238,10 @@ def test_unknown_context_mode():
 # --------------------------------------------------------------- S5: simplified prediction graph
 
 def _s5_from(full: SmallGoT) -> SmallGoT:
-    """S5 model with exactly the weights of `full` (as when loading an S3 checkpoint)."""
-    s5 = SmallGoT(S3Config(**SMALL, graph="simplified_prediction")).eval()
+    """S5 model with exactly the weights and config of `full` (as when loading an S3 checkpoint)."""
+    from dataclasses import replace
+
+    s5 = SmallGoT(replace(full.config, graph="simplified_prediction")).eval()
     s5.load_state_dict(full.state_dict())  # strict: both graphs build the same modules
     return s5
 
@@ -251,7 +253,7 @@ def test_unknown_graph():
 
 @pytest.mark.parametrize("gt", [False, True])
 def test_simplified_prediction_skips_q6_q7_and_keeps_q1_to_q5(gt):
-    full = _model()
+    full = _model(obj_threshold=0.0)  # select objects even with untrained heads, so Q5/Q7 answers are non-empty
     s5 = _s5_from(full)
     mb = prepare_batch(make_batch())
     a, b = full(mb, use_gt_context=gt), s5(mb, use_gt_context=gt)
@@ -263,7 +265,7 @@ def test_simplified_prediction_skips_q6_q7_and_keeps_q1_to_q5(gt):
 
 def test_simplified_prediction_q8_reads_q5_not_q6_q7():
     """Changing the Q6 / Q7 heads leaves S5 unchanged; changing the Q5 head changes Q8."""
-    full = _model()
+    full = _model(obj_threshold=0.0)  # see above
     mb = prepare_batch(make_batch())
     base = _s5_from(full)(mb)
     for head in ("q6_head", "q7_head"):
@@ -298,3 +300,43 @@ def test_simplified_prediction_loss_and_leak_rules():
     c = s5(prepare_batch(_scramble_labels(batch)))
     for k in a:
         torch.testing.assert_close(a[k], c[k], msg=k)
+
+
+def _with_cav_plan(batch, delta):
+    out = copy.deepcopy(batch)
+    out["encoder"]["other_cav_plan"] = out["encoder"]["other_cav_plan"] + delta
+    return out
+
+
+def test_other_cav_plan_reaches_only_q6():
+    """As in V2V-GoT, only the Q6 question contains the other CAV's plan (Q7 sees Q6's answer)."""
+    model = _model()
+    batch = make_batch()
+    a = model(prepare_batch(batch), use_gt_context=True)  # Q7 then reads Q6's label, not its output
+    b = model(prepare_batch(_with_cav_plan(batch, 5.0)), use_gt_context=True)
+    for k in ("q1_logit", "q2_logit", "q3_logit", "q4_logit", "q5_future", "q7_future",
+              "q8_speed_logits", "q9_traj"):
+        torch.testing.assert_close(a[k], b[k], msg=k)
+    assert not torch.allclose(a["q6_notable_logit"], b["q6_notable_logit"])
+    assert not torch.allclose(a["q6_future"], b["q6_future"])
+
+
+def test_encoder_rejects_other_cav_plan_unless_legacy():
+    mb = prepare_batch(make_batch())
+    model = _model()
+    with pytest.raises(ValueError):
+        model.encoder({**mb.encoder, "other_cav_plan": mb.head_only["other_cav_plan"]})
+
+
+def test_legacy_option_feeds_the_plan_to_the_encoder():
+    """Runs trained before 2026-12-05 (results/s1, s3) had the plan in the encoder."""
+    from dataclasses import replace
+
+    torch.manual_seed(0)
+    cfg = S3Config(**SMALL)
+    model = SmallGoT(replace(cfg, encoder=replace(cfg.encoder, other_cav_plan_input=True))).eval()
+    assert model.cav_plan_embed is None
+    batch = make_batch()
+    a = model(prepare_batch(batch), use_gt_context=True)
+    b = model(prepare_batch(_with_cav_plan(batch, 5.0)), use_gt_context=True)
+    assert not torch.allclose(a["q9_traj"], b["q9_traj"])  # through the encoder

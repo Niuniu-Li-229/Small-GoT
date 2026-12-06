@@ -5,12 +5,15 @@ graph of thoughts (paper Fig. 4a; docs/data_interface.md section 5):
 
     Q1 <- F + own_plan                 Q2 <- F
     Q3 <- F + own_plan + Q2            Q4 <- F + own_plan + Q1 + Q3
-    Q5 <- F + own_plan + Q4            Q6 <- F + Q4          (other CAV plan is in F)
+    Q5 <- F + own_plan + Q4            Q6 <- F + Q4 + other CAV plan
     Q7 <- F + own_plan + Q5 + Q6       Q8 <- F + own_plan + Q7
     Q9 <- F + Q8                       (never sees own_plan)
 
 ``own_plan`` reaches exactly the heads whose question text contains it in the paper's data
 (``OWN_PLAN_HEADS``). It is never an encoder input, and Q2, Q6 and Q9 never read it.
+Likewise the other CAV's shared plan reaches only Q6 (``OTHER_CAV_PLAN_HEADS``), as in the
+paper, where only the Q6 question contains it; Q7 sees it through Q6's answer. (Legacy runs
+with ``EncoderConfig.other_cav_plan_input`` had it in F instead.)
 
 Heads pass only *discrete answers* to their children (data_interface rule 2):
 
@@ -159,7 +162,12 @@ class SmallGoT(nn.Module):
 
         # Prediction (Q5-Q7): motion logits + 3 s position offset.
         self.q5_head = mlp_head(2 * d + 1 + ctx, h, M + 2, p)  # det, plan, q4 flag, q4 pooled
-        self.q6_head = mlp_head(2 * d + ctx, h, 1 + M + 2, p)  # cav, scene, q4 pooled
+        # The other CAV's plan, read only by Q6 (absent in legacy runs, where it is in F).
+        self.legacy_cav_plan = enc.other_cav_plan_input
+        self.cav_plan_embed = (None if self.legacy_cav_plan
+                               else nn.Sequential(nn.Linear(NUM_WAYPOINTS * 2, d), nn.GELU()))
+        q6_in = 2 * d + ctx + (0 if self.legacy_cav_plan else d)
+        self.q6_head = mlp_head(q6_in, h, 1 + M + 2, p)  # cav, scene, q4 pooled (, cav plan)
         q7_in = 2 * d + ANSWER_DIM + ANSWER_DIM + 2  # det, plan, q5 answer, q6 answer, offset to CAV
         self.q7_head = None if cfg.q7_rule_merge else mlp_head(q7_in, h, M + 2, p)
 
@@ -178,7 +186,7 @@ class SmallGoT(nn.Module):
         if use_gt_context and lab is None:
             raise ValueError("teacher forcing needs labels")
 
-        e = self.encoder(batch.encoder)
+        e = self.encoder.encode(batch)
         valid = e.det_valid
         det_xy = batch.encoder["det_boxes"][:, CURRENT, :, :2]
         tok = e.det_tokens
@@ -222,8 +230,12 @@ class SmallGoT(nn.Module):
             pred_ans = q5_ans
         else:
             # Q6 <- Q4 (+ the other CAV's plan, inside F): is the other CAV notable, motion, 3 s position.
-            y6 = self.q6_head(torch.cat([e.cav_token, e.scene, pooled4], -1))
-            plan_end = batch.encoder["other_cav_plan"][:, -1]
+            cav_plan = batch.head_only["other_cav_plan"]
+            q6_in = [e.cav_token, e.scene, pooled4]
+            if not self.legacy_cav_plan:
+                q6_in.append(self.cav_plan_embed(cav_plan.flatten(1) * self.pos_scale) * e.cav_valid.unsqueeze(-1))
+            y6 = self.q6_head(torch.cat(q6_in, -1))
+            plan_end = cav_plan[:, -1]
             out["q6_notable_logit"] = y6[:, 0]
             out["q6_motion_logits"] = y6[:, 1:1 + M]
             out["q6_future"] = self._offset(plan_end, y6[:, 1 + M:])

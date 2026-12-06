@@ -1,7 +1,8 @@
 """S1: direct planner (= the V2V-LLM baseline without GoT).
 
 Same encoder and encoder inputs as Small-GoT (S3), followed by a single trajectory head.
-Trained only with the Q9 label; no intermediate (Q1-Q8) supervision and no ``own_plan``.
+Trained only with the Q9 label; no intermediate (Q1-Q8) supervision, no ``own_plan`` and no
+other-CAV plan (as V2V-LLM's planning question).
 This is the "fusion, no GoT" side of the core S1 vs S3 comparison (C2, H1).
 
 Inputs and outputs are in the ``ModelBatch`` frame (the asker frame by default).
@@ -58,7 +59,7 @@ class DirectPlanner(nn.Module):
         self.q9_head = TrajectoryHead(enc.d_model, self.config.q9_head, enc.pos_scale, enc.dropout)
 
     def forward(self, batch: ModelBatch) -> dict[str, Tensor]:
-        scene = self.encoder(batch.encoder).scene
+        scene = self.encoder.encode(batch).scene
         return {"q9_traj": self.q9_head(scene)}
 
     def to_answers(self, outputs: Mapping[str, Tensor], batch: ModelBatch) -> dict:

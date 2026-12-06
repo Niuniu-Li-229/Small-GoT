@@ -13,7 +13,8 @@
       "ff_dim": 256,
       "dropout": 0.1,
       "pos_scale": 0.02,
-      "size_scale": 0.2
+      "size_scale": 0.2,
+      "other_cav_plan_input": true
     },
     "head": {
       "hidden": 128,

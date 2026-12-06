@@ -2,14 +2,17 @@
 
 S1 (direct planner) and S3 (Small-GoT) use the exact same encoder and encoder inputs, so the
 only difference between them is the GoT structure. The encoder reads ``ModelBatch.encoder``
-(docs/data_interface.md section 4.1), never ``head_only``: ``own_plan`` cannot reach it.
+(docs/data_interface.md section 4.1), never ``head_only``: ``own_plan`` cannot reach it, and
+neither can the other CAV's shared plan (V2V-GoT gives it only to Q6). The legacy option
+``EncoderConfig.other_cav_plan_input`` restores the old behaviour, where the plan was part of
+the other-CAV token; it exists only to load runs trained before 2026-12-05.
 
 Token layout: ``[asker, other_cav, det(t-1)_1..N, det(t)_1..N]``
 
 * asker token: the asker's motion (its t-1 pose; at t it sits at the origin of the asker
   frame), whether a real t-1 frame exists, and whether the asker is the ego car or CAV1.
-* other-CAV token: the other CAV's poses at t-1 and t and its shared planned trajectory.
-  Masked out when there is no other CAV (S2).
+* other-CAV token: the other CAV's poses at t-1 and t (plus its shared plan in the legacy
+  option). Masked out when there is no other CAV (S2).
 * detection tokens: box geometry, score, frame (t-1 / t) and whether the asker itself
   detected the box. The t-1 slot is masked when there is no real previous frame.
 
@@ -31,7 +34,8 @@ from smallgot.models.constants import CURRENT, NUM_FRAMES, NUM_WAYPOINTS
 TOKEN_ASKER, TOKEN_CAV, TOKEN_DET = 0, 1, 2
 DET_FEAT_DIM = 9  # x, y, z, l, w, h, sin(yaw), cos(yaw), score
 ASKER_FEAT_DIM = 5  # previous x, y, sin(yaw), cos(yaw); has_prev
-CAV_FEAT_DIM = 2 * 4 + NUM_WAYPOINTS * 2  # two poses (x, y, sin, cos) + planned trajectory
+CAV_FEAT_DIM = 2 * 4  # two poses (x, y, sin, cos)
+CAV_PLAN_DIM = NUM_WAYPOINTS * 2  # legacy only: the other CAV's planned trajectory
 
 
 @dataclass
@@ -45,6 +49,9 @@ class EncoderConfig:
     # Inputs are multiplied by these before the MLPs (metres -> roughly [-1, 1]).
     pos_scale: float = 1.0 / 50.0  # x, y positions and trajectories
     size_scale: float = 1.0 / 5.0  # z, l, w, h
+    # Legacy: also feed the other CAV's shared plan into the encoder (every head and S1 could
+    # then read it). True only for the runs trained before 2026-12-05 (results/s1, results/s3).
+    other_cav_plan_input: bool = False
 
 
 @dataclass
@@ -91,7 +98,7 @@ class TokenEmbedder(nn.Module):
         self.by_asker_emb = nn.Embedding(2, d)  # 1 = detected by the asker itself
         self.asker_mlp = mlp(ASKER_FEAT_DIM, d, d, cfg.dropout)
         self.asker_id_emb = nn.Embedding(2, d)  # 0 = ego, 1 = CAV1
-        self.cav_mlp = mlp(CAV_FEAT_DIM, d, d, cfg.dropout)
+        self.cav_mlp = mlp(CAV_FEAT_DIM + (CAV_PLAN_DIM if cfg.other_cav_plan_input else 0), d, d, cfg.dropout)
         self.type_emb = nn.Embedding(3, d)
 
     def forward(self, enc: Mapping[str, Tensor]) -> tuple[Tensor, Tensor, int]:
@@ -124,8 +131,9 @@ class TokenEmbedder(nn.Module):
         asker = (self.asker_mlp(asker_in) + self.asker_id_emb(enc["asker_id"].long())
                  + self.type_emb.weight[TOKEN_ASKER])
 
-        cav_in = torch.cat([_pose_feats(enc["other_cav_state"], c.pos_scale).flatten(1),
-                            enc["other_cav_plan"].flatten(1) * c.pos_scale], -1)
+        cav_in = _pose_feats(enc["other_cav_state"], c.pos_scale).flatten(1)
+        if c.other_cav_plan_input:  # legacy runs only
+            cav_in = torch.cat([cav_in, enc["other_cav_plan"].flatten(1) * c.pos_scale], -1)
         cav = self.cav_mlp(cav_in) + self.type_emb.weight[TOKEN_CAV]
         cav_valid = enc["other_cav_valid"].bool()
 
@@ -165,9 +173,18 @@ class SceneEncoder(nn.Module):
 
         self.out_norm = nn.LayerNorm(d)
 
+    def encode(self, batch) -> EncodedScene:
+        """Encode a ``ModelBatch``; the legacy option also passes the other CAV's plan in."""
+        enc = batch.encoder
+        if self.cfg.other_cav_plan_input:
+            enc = {**enc, "other_cav_plan": batch.head_only["other_cav_plan"]}
+        return self(enc)
+
     def forward(self, enc: Mapping[str, Tensor]) -> EncodedScene:
         if "own_plan" in enc:
             raise ValueError("own_plan must never be an encoder input")
+        if "other_cav_plan" in enc and not self.cfg.other_cav_plan_input:
+            raise ValueError("other_cav_plan is a Q6-only input, not an encoder input")
         tokens, valid, n = self.embed(enc)
 
         if self.cfg.kind == "transformer":

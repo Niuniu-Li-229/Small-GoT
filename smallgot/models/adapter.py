@@ -8,7 +8,10 @@ sample as ``{"encoder", "head_only", "labels", "meta"}`` with all positions in t
 2. optionally re-expresses every position and heading in the *asker's* frame at time t
    (origin = asker position, x = asker heading, y = asker's right), so that samples asked by
    CAV1 look like samples asked by the ego car, and
-3. keeps ``own_plan`` strictly separate from the encoder inputs.
+3. keeps the head-only inputs out of the encoder inputs: ``own_plan``, and the other CAV's
+   shared plan ``other_cav_plan``. The data pipeline delivers ``other_cav_plan`` among its
+   encoder inputs; it is moved to ``head_only`` here because in V2V-GoT it appears only in the
+   Q6 question text (Q7 sees it only through Q6's answer).
 
 The asker frame is a rigid transform, so distances (and hence the 2 m detection/label matching
 and every L2 loss) are unchanged. ``AskerFrame.points_to_ego`` maps predictions back to the
@@ -25,13 +28,17 @@ from torch import Tensor
 
 ENCODER_KEYS = (
     "det_boxes", "det_score", "det_source", "det_mask", "asker_id",
-    "asker_state", "has_prev", "other_cav_state", "other_cav_plan",
+    "asker_state", "has_prev", "other_cav_state",
 )
 # Added by prepare_batch: False for every sample when there is no other CAV (S2).
 DERIVED_ENCODER_KEYS = ("other_cav_valid",)
 HEAD_ONLY_KEYS = ("own_plan",)
+# Delivered by the data pipeline under "encoder", but routed to ModelBatch.head_only.
+ROUTED_KEYS = ("other_cav_plan",)
 # Heads allowed to read own_plan (paper question texts; docs/data_interface.md section 5).
 OWN_PLAN_HEADS = ("q1", "q3", "q4", "q5", "q7", "q8")
+# Heads allowed to read the other CAV's plan (only the Q6 question text contains it).
+OTHER_CAV_PLAN_HEADS = ("q6",)
 
 # Label groups whose "pos" / "future_3s" entries are positions gated by a "valid" mask.
 _MULTI_OBJECT_LABELS = ("q1", "q2", "q3", "q4", "q5", "q7")
@@ -143,7 +150,6 @@ def _encoder_to_local(frame: AskerFrame, enc: dict[str, Tensor], other_cav: bool
     out["asker_state"] = _state_to_local(frame, enc["asker_state"])
     if other_cav:
         out["other_cav_state"] = _state_to_local(frame, enc["other_cav_state"])
-        out["other_cav_plan"] = frame.points_to_local(enc["other_cav_plan"])
     return out
 
 
@@ -186,14 +192,17 @@ def prepare_batch(
     if leaked:
         raise ValueError(f"head-only inputs found among encoder inputs: {sorted(leaked)}")
     enc = _to_device({k: batch["encoder"][k] for k in ENCODER_KEYS}, device)
-    head_only = _to_device({k: batch["head_only"][k] for k in HEAD_ONLY_KEYS}, device)
+    head_only = _to_device({**{k: batch["head_only"][k] for k in HEAD_ONLY_KEYS},
+                            **{k: batch["encoder"][k] for k in ROUTED_KEYS}}, device)
     labels = _to_device(batch.get("labels"), device)
     b = enc["det_boxes"].shape[0]
 
     if asker_frame:
         frame = AskerFrame.from_asker_state(enc["asker_state"])
         enc = _encoder_to_local(frame, enc, other_cav)
-        head_only = {"own_plan": frame.points_to_local(head_only["own_plan"])}
+        head_only = {"own_plan": frame.points_to_local(head_only["own_plan"]),
+                     "other_cav_plan": (frame.points_to_local(head_only["other_cav_plan"]) if other_cav
+                                        else head_only["other_cav_plan"])}
         if labels is not None:
             labels = _labels_to_local(frame, labels)
     else:
