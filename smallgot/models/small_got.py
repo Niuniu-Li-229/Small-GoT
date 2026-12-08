@@ -36,6 +36,10 @@ The per-detection classifiers are trained on the per-detection labels in both mo
 
 All positions are in the ModelBatch frame (the asker frame by default), in metres.
 
+Supplementary switches (off in the main runs; see ``S3Config``): ``q9_cv_residual`` adds Q9's
+output to the asker's constant-velocity extrapolation, and ``own_plan_source="constant_velocity"``
+replaces own_plan with that extrapolation (no future information) for every head that reads it.
+
 ``S3Config.graph`` picks the reasoning graph that ``forward`` runs:
 
 * ``"full"`` (S3, Fig. 4a): the graph above.
@@ -56,7 +60,7 @@ from smallgot.models.adapter import ModelBatch
 from smallgot.models.answers import s3_answers, select_objects
 from smallgot.models.config import GRAPHS, S3Config
 from smallgot.models.constants import CURRENT, MATCH_DIST, NUM_MOTION, NUM_SPEED, NUM_STEER, NUM_WAYPOINTS
-from smallgot.models.direct_planner import l2_displacement, mlp_head
+from smallgot.models.direct_planner import constant_velocity_plan, l2_displacement, mlp_head
 from smallgot.models.encoder import EncodedScene, SceneEncoder
 
 M = NUM_MOTION
@@ -146,6 +150,8 @@ class SmallGoT(nn.Module):
             raise ValueError(f"unknown context_mode {cfg.context_mode!r}")
         if cfg.graph not in GRAPHS:
             raise ValueError(f"unknown graph {cfg.graph!r} (expected one of {GRAPHS})")
+        if cfg.own_plan_source not in ("true", "constant_velocity"):
+            raise ValueError(f"unknown own_plan_source {cfg.own_plan_source!r}")
         enc = cfg.encoder
         d, h, p = enc.d_model, cfg.head, enc.dropout
         self.pos_scale = enc.pos_scale
@@ -194,7 +200,9 @@ class SmallGoT(nn.Module):
         det_xy = batch.encoder["det_boxes"][:, CURRENT, :, :2]
         tok = e.det_tokens
         n = tok.shape[1]
-        plan = self.plan_embed(batch.head_only["own_plan"].flatten(1) * self.pos_scale)  # OWN_PLAN_HEADS only
+        cv_plan = constant_velocity_plan(batch.encoder)
+        own_plan = cv_plan if self.config.own_plan_source == "constant_velocity" else batch.head_only["own_plan"]
+        plan = self.plan_embed(own_plan.flatten(1) * self.pos_scale)  # OWN_PLAN_HEADS only
         plan_n = plan.unsqueeze(1).expand(-1, n, -1)
         per_det = lambda *xs: torch.cat([x if x.dim() == 3 else x.unsqueeze(1).expand(-1, n, -1)  # noqa: E731
                                          for x in xs], -1)
@@ -259,7 +267,7 @@ class SmallGoT(nn.Module):
         f = self.q8_embed(torch.cat([pred_ans[..., 1:], det_xy * self.pos_scale], -1))
         mean7 = pool_flagged(f, flag7.float())
         plan8 = (plan if self.q8_plan_embed is None
-                 else self.q8_plan_embed(batch.head_only["own_plan"].flatten(1) * self.pos_scale))
+                 else self.q8_plan_embed(own_plan.flatten(1) * self.pos_scale))
         y8 = self.q8_head(torch.cat([e.scene, plan8, masked_max(f, flag7), mean7], -1))
         out["q8_speed_logits"], out["q8_steer_logits"] = y8[:, :NUM_SPEED], y8[:, NUM_SPEED:]
 
@@ -267,6 +275,8 @@ class SmallGoT(nn.Module):
         speed, steer = self._q8_answer(lab, out)
         y9 = self.q9_head(torch.cat([e.scene, speed, steer], -1))
         out["q9_traj"] = y9.view(-1, NUM_WAYPOINTS, 2) / self.pos_scale
+        if self.config.q9_cv_residual:
+            out["q9_traj"] = out["q9_traj"] + cv_plan
         return out
 
     # ------------------------------------------------------- forward helpers

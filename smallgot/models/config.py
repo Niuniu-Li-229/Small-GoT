@@ -1,9 +1,9 @@
 """Model hyperparameters for S1 (direct planner) and S3 (Small-GoT).
 
 Fairness rules (proposal C2 + team plan):
-* S1 and S3 use the *same* EncoderConfig instance values. The encoder is tuned
-  once (ENCODER_SWEEP, selected on the validation split) and then frozen for
-  both models; it is never tuned separately per model.
+* S1 and S3 use the same encoder architecture (EncoderConfig sizes). Learning rate
+  and dropout were searched for both models with the same grid and budget on the
+  validation split; S1 uses its winner, S3 keeps the defaults (see TrainConfig).
 * The proposal compares Small-GoT with "a direct planner of the same size".
   S3 has nine heads and S1 has one, so S1's trajectory head is widened until
   the total parameter counts differ by at most PARAM_MATCH_TOLERANCE
@@ -20,7 +20,7 @@ from dataclasses import dataclass, field, replace
 
 from smallgot.models.encoder import EncoderConfig
 
-# Grid searched once on the validation split; the winner is shared by S1 and S3.
+# Encoder size grid (searched once early on; the winner is shared by S1 and S3).
 ENCODER_SWEEP: dict[str, tuple[int, ...]] = {
     "d_model": (64, 128, 256),
     "num_layers": (2, 3, 4),
@@ -51,6 +51,9 @@ class S1Config:
 
     encoder: EncoderConfig = field(default_factory=EncoderConfig)
     q9_head: HeadConfig = field(default_factory=HeadConfig)
+    # Supplementary experiment (off in the main runs): Q9 = constant-velocity extrapolation of
+    # the asker (S0) + the head's output. Same switch as S3Config.q9_cv_residual.
+    q9_cv_residual: bool = False
 
 
 @dataclass
@@ -84,6 +87,15 @@ class S3Config:
     # Q8 reads own_plan through its own embedding instead of the one shared by Q1/Q3/Q4/Q5/Q7,
     # whose gradients come mostly from the large Q5/Q7 losses. False = runs before 2026-12-06.
     q8_own_plan_embed: bool = True
+    # Supplementary experiments (both off in the main runs, which follow the paper):
+    # * q9_cv_residual: Q9 = constant-velocity extrapolation of the asker (S0) + the head's output.
+    #   No new information: the extrapolation uses the asker's t-1 and t positions (encoder inputs).
+    # * own_plan_source: "true" (paper: the question texts carry the asker's planned trajectory,
+    #   which in this data equals its true future) or "constant_velocity" (the heads that read
+    #   own_plan get the constant-velocity extrapolation instead, in training and testing, so S3
+    #   has exactly the information S1 has).
+    q9_cv_residual: bool = False
+    own_plan_source: str = "true"
     # Which reasoning graph forward() runs (see GRAPHS). Every graph builds the same modules, so
     # S3 checkpoints load unchanged into a "simplified_prediction" model.
     graph: str = "full"
@@ -99,7 +111,8 @@ def matched_s1_config(s3: S3Config | None = None, head_layers: int = 2) -> S1Con
     from smallgot.models.small_got import SmallGoT
 
     s3 = s3 or S3Config()
-    base = S1Config(encoder=s3.encoder, q9_head=HeadConfig(num_layers=head_layers))
+    base = S1Config(encoder=s3.encoder, q9_head=HeadConfig(num_layers=head_layers),
+                    q9_cv_residual=s3.q9_cv_residual)
     return match_s1_to_param_count(count_parameters(SmallGoT(s3)), base)
 
 

@@ -361,3 +361,61 @@ def test_q8_own_plan_embedding_is_separate():
     assert not torch.allclose(shared["q8_speed_logits"], model(mb, use_gt_context=True)["q8_speed_logits"])
     legacy = _model(q8_own_plan_embed=False)
     assert legacy.q8_plan_embed is None
+
+
+# --------------------------------------------------------------------------- supplementary switches
+
+def _zero_last_layer(head):
+    last = head[-1] if isinstance(head, torch.nn.Sequential) else head.net[-1]
+    torch.nn.init.zeros_(last.weight)
+    torch.nn.init.zeros_(last.bias)
+
+
+def test_constant_velocity_plan_matches_s0_and_any_frame():
+    """p(t) + 5 (k + 1) (p(t) - p(t-1)), the S0 formula; the same trajectory in ego and asker frames."""
+    from smallgot.models.direct_planner import constant_velocity_plan
+
+    batch = make_batch()
+    ego = prepare_batch(batch, asker_frame=False)
+    local = prepare_batch(batch)
+    state = ego.encoder["asker_state"][..., :2]
+    k = torch.arange(1, 7).float().view(1, 6, 1) * 5
+    expected = state[:, 1:2] + k * (state[:, 1:2] - state[:, 0:1])
+    torch.testing.assert_close(constant_velocity_plan(ego.encoder), expected)
+    torch.testing.assert_close(local.frame.points_to_ego(constant_velocity_plan(local.encoder)), expected)
+    no_prev = prepare_batch(make_batch(has_prev=False))
+    cv = constant_velocity_plan(no_prev.encoder)
+    torch.testing.assert_close(cv, no_prev.encoder["asker_state"][:, 1:2, :2].expand_as(cv))
+
+
+@pytest.mark.parametrize("name", ["s1", "s3"])
+def test_cv_residual_adds_the_constant_velocity_plan(name):
+    from smallgot.models.direct_planner import constant_velocity_plan
+
+    torch.manual_seed(0)
+    cfg = S3Config(**SMALL, q9_cv_residual=True)
+    model = (SmallGoT(cfg) if name == "s3" else DirectPlanner(matched_s1_config(cfg))).eval()
+    assert getattr(model.config, "q9_cv_residual")
+    _zero_last_layer(model.q9_head)
+    mb = prepare_batch(make_batch())
+    torch.testing.assert_close(model(mb)["q9_traj"], constant_velocity_plan(mb.encoder))
+
+
+def test_residual_off_keeps_the_head_output():
+    torch.manual_seed(0)
+    model = SmallGoT(S3Config(**SMALL)).eval()
+    _zero_last_layer(model.q9_head)
+    assert torch.count_nonzero(model(prepare_batch(make_batch()))["q9_traj"]) == 0
+
+
+def test_constant_velocity_own_plan_ignores_the_true_plan():
+    """own_plan_source="constant_velocity": no head reads the true plan, in training or testing."""
+    model = _model(own_plan_source="constant_velocity")
+    batch = make_batch()
+    for gt in (True, False):
+        a = model(prepare_batch(batch), use_gt_context=gt)
+        b = model(prepare_batch(_with_own_plan(batch, 5.0)), use_gt_context=gt)
+        for k in a:
+            torch.testing.assert_close(a[k], b[k], msg=k)
+    with pytest.raises(ValueError):
+        _model(own_plan_source="future")
