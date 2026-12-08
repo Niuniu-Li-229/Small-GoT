@@ -1,41 +1,42 @@
 == Test metrics (mean +- std over seeds; test_metrics.json uses the point L2 definition) ==
-S1  seeds ['seed0', 'seed1', 'seed2']  best epochs [21, 14, 17]
-  test_q9_l2_1s        2.403 +- 0.071   per seed: 2.408, 2.471, 2.330
-  test_q9_l2_2s        4.765 +- 0.080   per seed: 4.836, 4.781, 4.679
-  test_q9_l2_3s        7.375 +- 0.148   per seed: 7.467, 7.455, 7.204
-  test_q9_l2_avg       4.848 +- 0.095   per seed: 4.904, 4.902, 4.738
-S3  seeds ['seed0', 'seed1', 'seed2']  best epochs [23, 14, 15]
-  test_q9_l2_1s        1.384 +- 0.118   per seed: 1.327, 1.519, 1.304
-  test_q9_l2_2s        2.726 +- 0.318   per seed: 2.465, 3.080, 2.632
-  test_q9_l2_3s        4.174 +- 0.362   per seed: 3.862, 4.572, 4.088
-  test_q9_l2_avg       2.761 +- 0.263   per seed: 2.551, 3.057, 2.675
-  test_q8_speed_acc    0.821 +- 0.030   per seed: 0.850, 0.789, 0.825
-  test_q8_steer_acc    0.954 +- 0.008   per seed: 0.959, 0.958, 0.945
+S1  seeds ['seed0', 'seed1', 'seed2']  best epochs [18, 15, 13]
+  test_q9_l2_1s        3.674 +- 0.390   per seed: 3.943, 3.226, 3.853
+  test_q9_l2_2s        7.395 +- 0.804   per seed: 7.932, 6.471, 7.784
+  test_q9_l2_3s        11.397 +- 1.171   per seed: 12.325, 10.081, 11.785
+  test_q9_l2_avg       7.489 +- 0.787   per seed: 8.067, 6.593, 7.807
+S3  seeds ['seed0', 'seed1', 'seed2']  best epochs [37, 47, 26]
+  test_q9_l2_1s        1.351 +- 0.082   per seed: 1.413, 1.258, 1.382
+  test_q9_l2_2s        2.601 +- 0.121   per seed: 2.698, 2.465, 2.639
+  test_q9_l2_3s        3.923 +- 0.162   per seed: 3.955, 3.748, 4.067
+  test_q9_l2_avg       2.625 +- 0.117   per seed: 2.688, 2.490, 2.696
+  test_q8_speed_acc    0.935 +- 0.005   per seed: 0.931, 0.941, 0.932
+  test_q8_steer_acc    0.982 +- 0.003   per seed: 0.985, 0.981, 0.979
+  test_q8_l1           0.087 +- 0.005   per seed: 0.087, 0.083, 0.092
 
 L2 definition used below: official
 == S1 vs S3 statistical tests (Q9 L2 avg, test split) ==
-S1: 3 seeds, per-seed Q9 L2 avg = 3.036, 3.032, 2.933
-    official L2 1 s / 2 s / 3 s / avg: 1.797 +- 0.046 / 2.979 +- 0.055 / 4.224 +- 0.079 / 3.000 +- 0.058
-S3: 3 seeds, per-seed Q9 L2 avg = 1.602, 1.921, 1.650
-    official L2 1 s / 2 s / 3 s / avg: 1.047 +- 0.100 / 1.717 +- 0.178 / 2.410 +- 0.238 / 1.725 +- 0.172
+S1: 3 seeds, per-seed Q9 L2 avg = 4.967, 4.056, 4.851
+    official L2 1 s / 2 s / 3 s / avg: 2.755 +- 0.297 / 4.594 +- 0.508 / 6.525 +- 0.683 / 4.625 +- 0.496
+S3: 3 seeds, per-seed Q9 L2 avg = 1.723, 1.564, 1.688
+    official L2 1 s / 2 s / 3 s / avg: 1.025 +- 0.060 / 1.655 +- 0.087 / 2.296 +- 0.105 / 1.659 +- 0.084
 
 N = 3446 test samples, 9 scenarios
-Seed-averaged Q9 L2 avg: S1 3.000 m, S3 1.725 m; S1 - S3 = 1.276 m (42.5% of S1); S3 better on 61.8% of samples
+Seed-averaged Q9 L2 avg: S1 4.625 m, S3 1.659 m; S1 - S3 = 2.966 m (64.1% of S1); S3 better on 81.8% of samples
 
-[1] Scenario-cluster bootstrap (10000 reps): diff 1.276 m, 95% CI [0.138, 3.416], two-sided p = 0.0004
-    without scenario 7: S1 1.787, S3 1.419, diff 0.368 m (20.6%), 95% CI [0.048, 0.665], p = 0.0028
+[1] Scenario-cluster bootstrap (10000 reps): diff 2.966 m, 95% CI [1.426, 4.721], two-sided p < 0.0001
+    without scenario 7: S1 4.114, S3 1.720, diff 2.395 m (58.2%), 95% CI [1.071, 3.811], p < 0.0001
 
-[2] Sign test over scenarios: S3 better in 8/9, two-sided exact p = 0.0391
-    scenario  0 (n= 234): S1  1.472  S3  1.404  diff +0.068
-    scenario  1 (n= 168): S1  3.473  S3  3.388  diff +0.085
-    scenario  2 (n= 228): S1  1.529  S3  1.633  diff -0.103
-    scenario  3 (n= 336): S1  3.091  S3  2.723  diff +0.368
-    scenario  4 (n= 300): S1  0.591  S3  0.564  diff +0.026
-    scenario  5 (n= 560): S1  2.982  S3  1.997  diff +0.984
-    scenario  6 (n= 548): S1  2.045  S3  1.287  diff +0.758
-    scenario  7 (n= 382): S1 12.732  S3  4.177  diff +8.555
-    scenario  8 (n= 690): S1  0.279  S3  0.245  diff +0.034
+[2] Sign test over scenarios: S3 better in 9/9, two-sided exact p = 0.0039
+    scenario  0 (n= 234): S1  3.932  S3  1.279  diff +2.653
+    scenario  1 (n= 168): S1 12.685  S3  5.406  diff +7.280
+    scenario  2 (n= 228): S1  6.955  S3  4.188  diff +2.767
+    scenario  3 (n= 336): S1  3.307  S3  2.286  diff +1.021
+    scenario  4 (n= 300): S1  1.162  S3  0.704  diff +0.459
+    scenario  5 (n= 560): S1  5.418  S3  1.693  diff +3.724
+    scenario  6 (n= 548): S1  5.168  S3  1.190  diff +3.978
+    scenario  7 (n= 382): S1  8.717  S3  1.167  diff +7.550
+    scenario  8 (n= 690): S1  0.933  S3  0.765  diff +0.168
 
-[3] Wilcoxon signed-rank over samples (reference only, samples are correlated): n=3446, z=19.46, p=2.50e-84
+[3] Wilcoxon signed-rank over samples (reference only, samples are correlated): n=3446, z=41.75, p=0.00e+00
 
-[4] Seed-level exact permutation (20 splits): S1 3.000 +- 0.058, S3 1.725 +- 0.172, two-sided p = 0.100 (smallest possible p = 0.100)
+[4] Seed-level exact permutation (20 splits): S1 4.625 +- 0.496, S3 1.659 +- 0.084, two-sided p = 0.100 (smallest possible p = 0.100)

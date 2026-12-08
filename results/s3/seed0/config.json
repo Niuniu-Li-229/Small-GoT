@@ -1,7 +1,7 @@
 {
   "model": "s3",
   "seed": 0,
-  "parameters": 844333,
+  "parameters": 862509,
   "device": "mps",
   "train": {
     "lr": 0.0003,
@@ -11,8 +11,10 @@
     "warmup_ratio": 0.03,
     "min_lr_ratio": 0.01,
     "grad_clip_norm": 1.0,
-    "early_stop_metric": "val_q9_l2_avg",
+    "early_stop_metric": "val_q9_l2_official_avg",
+    "selection_window": 3,
     "early_stop_patience": 10,
+    "min_epochs": 25,
     "seeds": [
       0,
       1,
@@ -31,7 +33,7 @@
       "dropout": 0.1,
       "pos_scale": 0.02,
       "size_scale": 0.2,
-      "other_cav_plan_input": true
+      "other_cav_plan_input": false
     },
     "head": {
       "hidden": 128,
@@ -54,7 +56,10 @@
     "q4_rule_merge": false,
     "q7_rule_merge": false,
     "cav_match_radius": 3.0,
-    "q8_own_plan_embed": false
+    "q8_own_plan_embed": true,
+    "q9_cv_residual": false,
+    "own_plan_source": "true",
+    "graph": "full"
   },
   "dataset_kwargs": {}
 }
