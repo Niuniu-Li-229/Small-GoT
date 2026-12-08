@@ -75,3 +75,52 @@ def test_s5_graph_is_never_trained():
 
     with pytest.raises(ValueError, match="not trained"):
         train("s3", s3_config=replace(SMALL, graph="simplified_prediction"))
+
+
+def test_min_epochs_and_validation_only_runs(tmp_path, monkeypatch):
+    """Early epochs are never selected; eval_test=False never touches the test split."""
+    import smallgot.training.train as train_mod
+    from smallgot.training.config import TrainConfig
+
+    splits = []
+
+    def fake_loader(split, cfg, shuffle, seed, **kw):
+        splits.append(split)
+        return [make_batch(seed=0), make_batch(seed=1)]
+
+    monkeypatch.setattr(train_mod, "make_loader", fake_loader)
+    cfg = TrainConfig(max_epochs=4, min_epochs=3, early_stop_patience=1, device="cpu")
+    res = train_mod.train("s1", seed=0, cfg=cfg, s3_config=SMALL, out_dir=tmp_path, eval_test=False)
+    assert res["best_epoch"] >= 2 and "test" not in splits
+    assert (tmp_path / "s1" / "seed0" / "val_metrics.json").exists()
+    assert not (tmp_path / "s1" / "seed0" / "test_metrics.json").exists()
+    lines = [json.loads(l) for l in (tmp_path / "s1" / "seed0" / "metrics.jsonl").read_text().splitlines()]
+    assert len(lines) >= 3 and not any(r["best"] for r in lines[:2])
+
+
+def test_q9_l2_official_averages_the_waypoints_up_to_each_horizon():
+    pred = torch.zeros(1, 6, 2)
+    target = torch.zeros(1, 6, 2)
+    target[:, :, 0] = torch.arange(1, 7).float()  # error i+1 metres at waypoint i
+    s = q9_l2_sums(pred, target)
+    assert s["q9_l2_official_1s"] == pytest.approx(1.5)  # mean(1, 2)
+    assert s["q9_l2_official_2s"] == pytest.approx(2.5)  # mean(1..4)
+    assert s["q9_l2_official_3s"] == pytest.approx(3.5)  # mean(1..6)
+    assert s["q9_l2_official_avg"] == pytest.approx(2.5)
+
+
+def test_selection_uses_the_mean_of_the_last_epochs(tmp_path, monkeypatch):
+    """A single lucky epoch loses to a better 3-epoch average; early epochs are never chosen."""
+    import smallgot.training.train as train_mod
+    from smallgot.training.config import TrainConfig
+
+    scores = iter([9.0, 9.0, 9.0, 5.0, 1.0, 5.0, 3.0, 3.0, 3.0, 9.0])  # epoch 4 alone is best
+    monkeypatch.setattr(train_mod, "make_loader", lambda *a, **k: [make_batch(seed=0)])
+    monkeypatch.setattr(train_mod, "evaluate",
+                        lambda *a, **k: {"q9_l2_official_avg": next(scores), "q9_l2_avg": 0.0})
+    cfg = TrainConfig(max_epochs=10, min_epochs=3, early_stop_patience=20, device="cpu")
+    assert cfg.early_stop_metric == "val_q9_l2_official_avg" and cfg.selection_window == 3
+    res = train_mod.train("s1", seed=0, cfg=cfg, s3_config=SMALL, out_dir=tmp_path, eval_test=False)
+    # means: e2 9, e3 7.67, e4 5, e5 3.67, e6 3, e7 3.67, e8 3 (not lower), e9 5 -> epoch 6
+    assert res["best_epoch"] == 6
+    assert res["val_selection_score"] == pytest.approx(3.0) and res["val_q9_l2_official_avg"] == 3.0

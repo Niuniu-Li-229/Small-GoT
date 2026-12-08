@@ -5,12 +5,15 @@ graph of thoughts (paper Fig. 4a; docs/data_interface.md section 5):
 
     Q1 <- F + own_plan                 Q2 <- F
     Q3 <- F + own_plan + Q2            Q4 <- F + own_plan + Q1 + Q3
-    Q5 <- F + own_plan + Q4            Q6 <- F + Q4          (other CAV plan is in F)
+    Q5 <- F + own_plan + Q4            Q6 <- F + Q4 + other CAV plan
     Q7 <- F + own_plan + Q5 + Q6       Q8 <- F + own_plan + Q7
     Q9 <- F + Q8                       (never sees own_plan)
 
 ``own_plan`` reaches exactly the heads whose question text contains it in the paper's data
 (``OWN_PLAN_HEADS``). It is never an encoder input, and Q2, Q6 and Q9 never read it.
+Likewise the other CAV's shared plan reaches only Q6 (``OTHER_CAV_PLAN_HEADS``), as in the
+paper, where only the Q6 question contains it; Q7 sees it through Q6's answer. (Legacy runs
+with ``EncoderConfig.other_cav_plan_input`` had it in F instead.)
 
 Heads pass only *discrete answers* to their children (data_interface rule 2):
 
@@ -33,6 +36,10 @@ The per-detection classifiers are trained on the per-detection labels in both mo
 
 All positions are in the ModelBatch frame (the asker frame by default), in metres.
 
+Supplementary switches (off in the main runs; see ``S3Config``): ``q9_cv_residual`` adds Q9's
+output to the asker's constant-velocity extrapolation, and ``own_plan_source="constant_velocity"``
+replaces own_plan with that extrapolation (no future information) for every head that reads it.
+
 ``S3Config.graph`` picks the reasoning graph that ``forward`` runs:
 
 * ``"full"`` (S3, Fig. 4a): the graph above.
@@ -53,7 +60,7 @@ from smallgot.models.adapter import ModelBatch
 from smallgot.models.answers import s3_answers, select_objects
 from smallgot.models.config import GRAPHS, S3Config
 from smallgot.models.constants import CURRENT, MATCH_DIST, NUM_MOTION, NUM_SPEED, NUM_STEER, NUM_WAYPOINTS
-from smallgot.models.direct_planner import l2_displacement, mlp_head
+from smallgot.models.direct_planner import constant_velocity_plan, l2_displacement, mlp_head
 from smallgot.models.encoder import EncodedScene, SceneEncoder
 
 M = NUM_MOTION
@@ -143,6 +150,8 @@ class SmallGoT(nn.Module):
             raise ValueError(f"unknown context_mode {cfg.context_mode!r}")
         if cfg.graph not in GRAPHS:
             raise ValueError(f"unknown graph {cfg.graph!r} (expected one of {GRAPHS})")
+        if cfg.own_plan_source not in ("true", "constant_velocity"):
+            raise ValueError(f"unknown own_plan_source {cfg.own_plan_source!r}")
         enc = cfg.encoder
         d, h, p = enc.d_model, cfg.head, enc.dropout
         self.pos_scale = enc.pos_scale
@@ -159,12 +168,20 @@ class SmallGoT(nn.Module):
 
         # Prediction (Q5-Q7): motion logits + 3 s position offset.
         self.q5_head = mlp_head(2 * d + 1 + ctx, h, M + 2, p)  # det, plan, q4 flag, q4 pooled
-        self.q6_head = mlp_head(2 * d + ctx, h, 1 + M + 2, p)  # cav, scene, q4 pooled
+        # The other CAV's plan, read only by Q6 (absent in legacy runs, where it is in F).
+        self.legacy_cav_plan = enc.other_cav_plan_input
+        self.cav_plan_embed = (None if self.legacy_cav_plan
+                               else nn.Sequential(nn.Linear(NUM_WAYPOINTS * 2, d), nn.GELU()))
+        q6_in = 2 * d + ctx + (0 if self.legacy_cav_plan else d)
+        self.q6_head = mlp_head(q6_in, h, 1 + M + 2, p)  # cav, scene, q4 pooled (, cav plan)
         q7_in = 2 * d + ANSWER_DIM + ANSWER_DIM + 2  # det, plan, q5 answer, q6 answer, offset to CAV
         self.q7_head = None if cfg.q7_rule_merge else mlp_head(q7_in, h, M + 2, p)
 
         # Planning (Q8-Q9).
         self.q8_embed = nn.Sequential(nn.Linear(M + 4, d), nn.GELU())  # Q7 answer: motion, 3 s pos, pos
+        # Q8's own view of own_plan (same input as plan_embed, separate weights; see S3Config).
+        self.q8_plan_embed = (nn.Sequential(nn.Linear(NUM_WAYPOINTS * 2, d), nn.GELU())
+                              if cfg.q8_own_plan_embed else None)
         self.q8_head = mlp_head(3 * d + d + 1, h, NUM_SPEED + NUM_STEER, p)  # scene, plan, mean, max, any
         self.q9_head = mlp_head(d + NUM_SPEED + NUM_STEER, h, NUM_WAYPOINTS * 2, p)
 
@@ -178,12 +195,14 @@ class SmallGoT(nn.Module):
         if use_gt_context and lab is None:
             raise ValueError("teacher forcing needs labels")
 
-        e = self.encoder(batch.encoder)
+        e = self.encoder.encode(batch)
         valid = e.det_valid
         det_xy = batch.encoder["det_boxes"][:, CURRENT, :, :2]
         tok = e.det_tokens
         n = tok.shape[1]
-        plan = self.plan_embed(batch.head_only["own_plan"].flatten(1) * self.pos_scale)  # OWN_PLAN_HEADS only
+        cv_plan = constant_velocity_plan(batch.encoder)
+        own_plan = cv_plan if self.config.own_plan_source == "constant_velocity" else batch.head_only["own_plan"]
+        plan = self.plan_embed(own_plan.flatten(1) * self.pos_scale)  # OWN_PLAN_HEADS only
         plan_n = plan.unsqueeze(1).expand(-1, n, -1)
         per_det = lambda *xs: torch.cat([x if x.dim() == 3 else x.unsqueeze(1).expand(-1, n, -1)  # noqa: E731
                                          for x in xs], -1)
@@ -222,8 +241,12 @@ class SmallGoT(nn.Module):
             pred_ans = q5_ans
         else:
             # Q6 <- Q4 (+ the other CAV's plan, inside F): is the other CAV notable, motion, 3 s position.
-            y6 = self.q6_head(torch.cat([e.cav_token, e.scene, pooled4], -1))
-            plan_end = batch.encoder["other_cav_plan"][:, -1]
+            cav_plan = batch.head_only["other_cav_plan"]
+            q6_in = [e.cav_token, e.scene, pooled4]
+            if not self.legacy_cav_plan:
+                q6_in.append(self.cav_plan_embed(cav_plan.flatten(1) * self.pos_scale) * e.cav_valid.unsqueeze(-1))
+            y6 = self.q6_head(torch.cat(q6_in, -1))
+            plan_end = cav_plan[:, -1]
             out["q6_notable_logit"] = y6[:, 0]
             out["q6_motion_logits"] = y6[:, 1:1 + M]
             out["q6_future"] = self._offset(plan_end, y6[:, 1 + M:])
@@ -243,13 +266,17 @@ class SmallGoT(nn.Module):
         flag7 = pred_ans[..., 0] > 0.5
         f = self.q8_embed(torch.cat([pred_ans[..., 1:], det_xy * self.pos_scale], -1))
         mean7 = pool_flagged(f, flag7.float())
-        y8 = self.q8_head(torch.cat([e.scene, plan, masked_max(f, flag7), mean7], -1))
+        plan8 = (plan if self.q8_plan_embed is None
+                 else self.q8_plan_embed(own_plan.flatten(1) * self.pos_scale))
+        y8 = self.q8_head(torch.cat([e.scene, plan8, masked_max(f, flag7), mean7], -1))
         out["q8_speed_logits"], out["q8_steer_logits"] = y8[:, :NUM_SPEED], y8[:, NUM_SPEED:]
 
         # Q9 <- Q8 only (no own_plan).
         speed, steer = self._q8_answer(lab, out)
         y9 = self.q9_head(torch.cat([e.scene, speed, steer], -1))
         out["q9_traj"] = y9.view(-1, NUM_WAYPOINTS, 2) / self.pos_scale
+        if self.config.q9_cv_residual:
+            out["q9_traj"] = out["q9_traj"] + cv_plan
         return out
 
     # ------------------------------------------------------- forward helpers

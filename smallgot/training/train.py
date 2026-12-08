@@ -1,19 +1,21 @@
 """Train S1 (direct planner) or S3 (Small-GoT), select on validation, export test answers.
 
-    python -m smallgot.training.train --model s3 --seed 0
+    python -m smallgot.training.train --model s3 --seed 0 1 2 --lr 3e-4 --dropout 0.1
     python -m smallgot.training.train --model s1 --seed 0 --epochs 1 --max-steps 20   # smoke run
 
-Both models use the same TrainConfig, data splits (train / val = VAL_SCENARIOS / test) and
-selection rule (lowest validation Q9 L2), so optimisation is not a confounder. Validation and
-test run in eval mode: S3 then passes its *own* answers between heads, as at test time in the
-paper. S1 is built with ``matched_s1_config`` so it has about as many parameters as S3.
+Both models use the same data splits (train / val = VAL_SCENARIOS / test), schedule and
+selection rule (lowest validation Q9 L2, official definition, averaged over the last
+``selection_window`` epochs; see ``TrainConfig``). The learning rate and dropout come from the
+same per-model grid (``TUNE_GRID``). Validation and test run in eval mode: S3 then passes its
+*own* answers between heads, as at test time in the paper. S1 is built with
+``matched_s1_config`` so it has about as many parameters as S3.
 
 Outputs in ``<out_dir>/<model>/seed<k>/``:
     config.json             model + training config and parameter count
-    metrics.jsonl           one line per epoch (train losses, validation metrics, lr)
-    best.pt                 weights with the lowest validation Q9 L2
+    metrics.jsonl           one line per epoch (train losses, validation metrics, lr, selection score)
+    best.pt                 weights of the selected epoch
     test_predictions.jsonl  one line per test sample: meta + answers (ego(t) frame, metres)
-    test_metrics.json       Q9 L2 at 1/2/3 s and average on the test split
+    test_metrics.json       Q9 L2 (both definitions), Q8 metrics and node losses on the test split
 
 Yuxi's experiment framework can call ``train()`` directly with its own configs.
 """
@@ -36,13 +38,20 @@ from torch.utils.data import DataLoader
 
 from smallgot.models import (
     DirectPlanner,
+    EncoderConfig,
     S3Config,
     SmallGoT,
     count_parameters,
     matched_s1_config,
     prepare_batch,
 )
-from smallgot.training.config import TrainConfig, build_optimizer, build_scheduler, resolve_device
+from smallgot.training.config import (
+    S3_MIN_EPOCHS,
+    TrainConfig,
+    build_optimizer,
+    build_scheduler,
+    resolve_device,
+)
 
 L2_STEPS = {"1s": 1, "2s": 3, "3s": 5}  # waypoint index of 1 s, 2 s and 3 s (0.5 s spacing)
 
@@ -80,10 +89,18 @@ def make_loader(split: str, cfg: TrainConfig, shuffle: bool, seed: int, **datase
 # ---------------------------------------------------------------------------
 
 def q9_l2_sums(pred: Tensor, target: Tensor) -> dict[str, float]:
-    """Summed L2 (m) at 1/2/3 s and the per-sample mean of those three, for averaging later."""
+    """Summed Q9 L2 (m) over the batch, for averaging later, in both definitions.
+
+    ``q9_l2_{1s,2s,3s,avg}``: error of the single waypoint at 1/2/3 s ("point").
+    ``q9_l2_official_{1s,2s,3s,avg}``: mean error over all waypoints up to 1/2/3 s, as in the
+    official evaluation script. "avg" is the mean of the three in both.
+    """
     d = (pred - target).norm(dim=-1)  # [B, 6]
     out = {f"q9_l2_{k}": d[:, i].sum().item() for k, i in L2_STEPS.items()}
     out["q9_l2_avg"] = d[:, list(L2_STEPS.values())].mean(1).sum().item()
+    official = torch.stack([d[:, :i + 1].mean(1) for i in L2_STEPS.values()], 1)  # [B, 3]
+    out.update({f"q9_l2_official_{k}": official[:, j].sum().item() for j, k in enumerate(L2_STEPS)})
+    out["q9_l2_official_avg"] = official.mean(1).sum().item()
     return out
 
 
@@ -152,12 +169,15 @@ def train(
     out_dir: str | Path = "runs",
     max_steps: int | None = None,
     dataset_kwargs: dict | None = None,
+    eval_test: bool = True,
 ) -> dict[str, Any]:
     """Train one model with one seed. Returns the best validation and the test metrics.
 
     Args:
         max_steps: stop each epoch after this many batches (smoke runs only).
         dataset_kwargs: passed to TorchSmallGoT, e.g. {"own_sensors_only": True} for S2.
+        eval_test: False for tuning runs, so that settings are chosen on validation only
+            (writes val_metrics.json instead of the test outputs).
     """
     cfg = cfg or TrainConfig()
     if s3_config is not None and s3_config.graph == "simplified_prediction":
@@ -182,7 +202,8 @@ def train(
         "train": asdict(cfg), "model_config": asdict(model.config), "dataset_kwargs": dataset_kwargs,
     }, indent=2, default=str))
 
-    best, best_epoch, bad_epochs = math.inf, -1, 0
+    metric = cfg.early_stop_metric.removeprefix("val_")
+    best, best_epoch, best_raw, bad_epochs, history = math.inf, -1, math.nan, 0, []
     log = open(run_dir / "metrics.jsonl", "w")
     for epoch in range(cfg.max_epochs):
         model.train()
@@ -203,33 +224,47 @@ def train(
             steps += 1
 
         val = evaluate(model, val_loader, device, other_cav)
-        score = val[cfg.early_stop_metric.removeprefix("val_")]
-        improved = score < best
+        history.append(val[metric])
+        window = max(1, min(cfg.selection_window, cfg.max_epochs))
+        score = sum(history[-window:]) / window  # mean over this epoch and the window - 1 before it
+        # epoch is 0-based; the window must be full and end at or after the min_epochs-th epoch.
+        eligible = epoch >= max(cfg.min_epochs, window) - 1
+        improved = eligible and score < best
         if improved:
-            best, best_epoch, bad_epochs = score, epoch, 0
+            best, best_epoch, best_raw, bad_epochs = score, epoch, val[metric], 0
             torch.save(model.state_dict(), run_dir / "best.pt")
-        else:
+        elif eligible:
             bad_epochs += 1
         record = {"epoch": epoch, "time_s": round(time.time() - t0, 1), "lr": scheduler.get_last_lr()[0],
                   **{f"train_{k}": v / max(steps, 1) for k, v in sums.items()},
-                  **{f"val_{k}": v for k, v in val.items()}, "best": improved}
+                  **{f"val_{k}": v for k, v in val.items()},
+                  "selection_score": score if eligible else None, "best": improved}
         log.write(json.dumps(record) + "\n")
         log.flush()
         print(f"[{model_name} seed{seed}] epoch {epoch:3d}  train loss {record['train_loss']:.3f}  "
-              f"val Q9 L2 {val['q9_l2_avg']:.3f}{'  *' if improved else ''}  ({record['time_s']}s)", flush=True)
+              f"val {metric} {val[metric]:.3f}" + (f"  (mean of {window}: {score:.3f})" if eligible else "")
+              + f"{'  *' if improved else ''}  ({record['time_s']}s)", flush=True)
         if bad_epochs >= cfg.early_stop_patience:
             break
     log.close()
+
+    selection = {"best_epoch": best_epoch, f"val_{metric}": best_raw, "val_selection_score": best,
+                 "selection_window": window}
+    if not eval_test:
+        (run_dir / "val_metrics.json").write_text(json.dumps(selection, indent=2))
+        print(f"[{model_name} seed{seed}] best epoch {best_epoch}; val selection score {best:.3f}")
+        return selection
 
     model.load_state_dict(torch.load(run_dir / "best.pt", map_location=device))
     test_loader = make_loader("test", cfg, False, seed, **dataset_kwargs)
     test = evaluate(model, test_loader, device, other_cav)
     predict(model, test_loader, device, run_dir / "test_predictions.jsonl", other_cav)
-    result = {"best_epoch": best_epoch, "val_" + cfg.early_stop_metric.removeprefix("val_"): best,
-              **{f"test_{k}": v for k, v in test.items()}}
+    result = {**selection, **{f"test_{k}": v for k, v in test.items()}}
     (run_dir / "test_metrics.json").write_text(json.dumps(result, indent=2))
-    print(f"[{model_name} seed{seed}] best epoch {best_epoch}; test Q9 L2 avg {test['q9_l2_avg']:.3f} "
-          f"(1s {test['q9_l2_1s']:.3f}, 2s {test['q9_l2_2s']:.3f}, 3s {test['q9_l2_3s']:.3f})")
+    # Test numbers are written to test_metrics.json only, not printed, so that the log of a run can be
+    # read while choosing settings without seeing test results.
+    print(f"[{model_name} seed{seed}] best epoch {best_epoch}; val selection score {best:.3f}; "
+          f"test metrics in {run_dir / 'test_metrics.json'}")
     return result
 
 
@@ -241,12 +276,31 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--max-steps", type=int, default=None, help="batches per epoch (smoke runs)")
     p.add_argument("--out", default="runs")
     p.add_argument("--device", default="auto")
+    p.add_argument("--min-epochs", type=int, default=None,
+                   help=f"first epoch that may be selected (default: {S3_MIN_EPOCHS} for s3, 0 for s1)")
+    p.add_argument("--lr", type=float, default=None, help="default: TrainConfig.lr")
+    p.add_argument("--dropout", type=float, default=None, help="encoder and head dropout (default: EncoderConfig)")
+    p.add_argument("--q8-plan-embed", action=argparse.BooleanOptionalAction, default=True,
+                   help="S3 only: Q8 reads own_plan through its own embedding")
+    p.add_argument("--cv-residual", action="store_true",
+                   help="supplementary: Q9 = constant-velocity extrapolation + learned correction")
+    p.add_argument("--own-plan-source", choices=["true", "constant_velocity"], default="true",
+                   help="supplementary (S3): replace own_plan with the constant-velocity extrapolation")
+    p.add_argument("--val-only", action="store_true", help="tuning run: never touch the test split")
     args = p.parse_args(argv)
     cfg = TrainConfig(device=args.device)
     if args.epochs is not None:
         cfg = replace(cfg, max_epochs=args.epochs)
+    min_epochs = args.min_epochs if args.min_epochs is not None else (S3_MIN_EPOCHS if args.model == "s3" else 0)
+    cfg = replace(cfg, min_epochs=min_epochs)
+    if args.lr is not None:
+        cfg = replace(cfg, lr=args.lr)
+    enc = EncoderConfig() if args.dropout is None else EncoderConfig(dropout=args.dropout)
+    s3_config = S3Config(encoder=enc, q8_own_plan_embed=args.q8_plan_embed, q9_cv_residual=args.cv_residual,
+                         own_plan_source=args.own_plan_source)
     for seed in args.seed:
-        train(args.model, seed, cfg, out_dir=args.out, max_steps=args.max_steps)
+        train(args.model, seed, cfg, s3_config=s3_config, out_dir=args.out, max_steps=args.max_steps,
+              eval_test=not args.val_only)
 
 
 if __name__ == "__main__":

@@ -58,8 +58,9 @@ def test_ego_asker_is_unchanged():
     """The ego car is the origin of ego(t), so ego-asked samples are already in the asker frame."""
     batch = make_batch(asker_ids=[0, 0, 0])
     mb = prepare_batch(batch)
-    for k in ("det_boxes", "other_cav_state", "other_cav_plan"):
+    for k in ("det_boxes", "other_cav_state"):
         torch.testing.assert_close(mb.encoder[k], batch["encoder"][k], atol=1e-5, rtol=0)
+    torch.testing.assert_close(mb.head_only["other_cav_plan"], batch["encoder"]["other_cav_plan"], atol=1e-5, rtol=0)
     torch.testing.assert_close(mb.labels["q9"]["traj"], batch["labels"]["q9"]["traj"], atol=1e-5, rtol=0)
 
 
@@ -80,7 +81,8 @@ def test_own_plan_is_kept_out_of_the_encoder_and_input_is_not_mutated():
     mb = prepare_batch(batch)
     assert set(mb.encoder) == set(ENCODER_KEYS) | set(DERIVED_ENCODER_KEYS)
     assert "own_plan" not in mb.encoder and mb.encoder["other_cav_valid"].all()
-    assert set(mb.head_only) == {"own_plan"}
+    assert "other_cav_plan" not in mb.encoder  # Q6-only input, routed to head_only
+    assert set(mb.head_only) == {"own_plan", "other_cav_plan"}
     torch.testing.assert_close(batch["encoder"]["det_boxes"], before)
     bad = {**batch, "encoder": {**batch["encoder"], "own_plan": batch["head_only"]["own_plan"]}}
     with pytest.raises(ValueError):
@@ -92,7 +94,7 @@ def test_no_other_cav_keeps_zeros():
     batch["encoder"]["other_cav_state"].zero_()
     batch["encoder"]["other_cav_plan"].zero_()
     mb = prepare_batch(batch, other_cav=False)
-    assert (mb.encoder["other_cav_state"] == 0).all() and (mb.encoder["other_cav_plan"] == 0).all()
+    assert (mb.encoder["other_cav_state"] == 0).all() and (mb.head_only["other_cav_plan"] == 0).all()
     assert not mb.encoder["other_cav_valid"].any()
 
 

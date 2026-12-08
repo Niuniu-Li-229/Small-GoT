@@ -1,18 +1,20 @@
 {
   "model": "s1",
   "seed": 2,
-  "parameters": 843732,
+  "parameters": 862580,
   "device": "mps",
   "train": {
-    "lr": 0.0003,
+    "lr": 0.0001,
     "weight_decay": 0.01,
     "batch_size": 64,
     "max_epochs": 100,
     "warmup_ratio": 0.03,
     "min_lr_ratio": 0.01,
     "grad_clip_norm": 1.0,
-    "early_stop_metric": "val_q9_l2_avg",
+    "early_stop_metric": "val_q9_l2_official_avg",
+    "selection_window": 3,
     "early_stop_patience": 10,
+    "min_epochs": 0,
     "seeds": [
       0,
       1,
@@ -28,14 +30,16 @@
       "num_layers": 3,
       "num_heads": 4,
       "ff_dim": 256,
-      "dropout": 0.1,
+      "dropout": 0.3,
       "pos_scale": 0.02,
-      "size_scale": 0.2
+      "size_scale": 0.2,
+      "other_cav_plan_input": false
     },
     "q9_head": {
-      "hidden": 558,
+      "hidden": 574,
       "num_layers": 2
-    }
+    },
+    "q9_cv_residual": false
   },
   "dataset_kwargs": {}
 }

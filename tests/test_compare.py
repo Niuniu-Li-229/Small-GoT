@@ -30,3 +30,13 @@ def test_summarize_reads_test_metrics(tmp_path):
     lines = summarize(tmp_path)
     assert any("test_q9_l2_avg" in l and "4.500" in l for l in lines)
     assert any("S3: no finished seeds" in l for l in lines)
+
+
+def test_horizon_errors_point_and_official():
+    from smallgot.training.compare import horizon_errors
+
+    err = np.arange(1.0, 7.0)  # waypoints 0.5 s ... 3 s
+    np.testing.assert_allclose(horizon_errors(err, "point"), [2.0, 4.0, 6.0])
+    np.testing.assert_allclose(horizon_errors(err, "official"), [1.5, 2.5, 3.5])
+    with pytest.raises(ValueError):
+        horizon_errors(err, "other")

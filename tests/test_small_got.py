@@ -238,8 +238,10 @@ def test_unknown_context_mode():
 # --------------------------------------------------------------- S5: simplified prediction graph
 
 def _s5_from(full: SmallGoT) -> SmallGoT:
-    """S5 model with exactly the weights of `full` (as when loading an S3 checkpoint)."""
-    s5 = SmallGoT(S3Config(**SMALL, graph="simplified_prediction")).eval()
+    """S5 model with exactly the weights and config of `full` (as when loading an S3 checkpoint)."""
+    from dataclasses import replace
+
+    s5 = SmallGoT(replace(full.config, graph="simplified_prediction")).eval()
     s5.load_state_dict(full.state_dict())  # strict: both graphs build the same modules
     return s5
 
@@ -251,7 +253,7 @@ def test_unknown_graph():
 
 @pytest.mark.parametrize("gt", [False, True])
 def test_simplified_prediction_skips_q6_q7_and_keeps_q1_to_q5(gt):
-    full = _model()
+    full = _model(obj_threshold=0.0)  # select objects even with untrained heads, so Q5/Q7 answers are non-empty
     s5 = _s5_from(full)
     mb = prepare_batch(make_batch())
     a, b = full(mb, use_gt_context=gt), s5(mb, use_gt_context=gt)
@@ -263,7 +265,7 @@ def test_simplified_prediction_skips_q6_q7_and_keeps_q1_to_q5(gt):
 
 def test_simplified_prediction_q8_reads_q5_not_q6_q7():
     """Changing the Q6 / Q7 heads leaves S5 unchanged; changing the Q5 head changes Q8."""
-    full = _model()
+    full = _model(obj_threshold=0.0)  # see above
     mb = prepare_batch(make_batch())
     base = _s5_from(full)(mb)
     for head in ("q6_head", "q7_head"):
@@ -298,3 +300,122 @@ def test_simplified_prediction_loss_and_leak_rules():
     c = s5(prepare_batch(_scramble_labels(batch)))
     for k in a:
         torch.testing.assert_close(a[k], c[k], msg=k)
+
+
+def _with_cav_plan(batch, delta):
+    out = copy.deepcopy(batch)
+    out["encoder"]["other_cav_plan"] = out["encoder"]["other_cav_plan"] + delta
+    return out
+
+
+def test_other_cav_plan_reaches_only_q6():
+    """As in V2V-GoT, only the Q6 question contains the other CAV's plan (Q7 sees Q6's answer)."""
+    model = _model()
+    batch = make_batch()
+    a = model(prepare_batch(batch), use_gt_context=True)  # Q7 then reads Q6's label, not its output
+    b = model(prepare_batch(_with_cav_plan(batch, 5.0)), use_gt_context=True)
+    for k in ("q1_logit", "q2_logit", "q3_logit", "q4_logit", "q5_future", "q7_future",
+              "q8_speed_logits", "q9_traj"):
+        torch.testing.assert_close(a[k], b[k], msg=k)
+    assert not torch.allclose(a["q6_notable_logit"], b["q6_notable_logit"])
+    assert not torch.allclose(a["q6_future"], b["q6_future"])
+
+
+def test_encoder_rejects_other_cav_plan_unless_legacy():
+    mb = prepare_batch(make_batch())
+    model = _model()
+    with pytest.raises(ValueError):
+        model.encoder({**mb.encoder, "other_cav_plan": mb.head_only["other_cav_plan"]})
+
+
+def test_legacy_option_feeds_the_plan_to_the_encoder():
+    """Runs trained before 2026-12-05 (results/s1, s3) had the plan in the encoder."""
+    from dataclasses import replace
+
+    torch.manual_seed(0)
+    cfg = S3Config(**SMALL)
+    model = SmallGoT(replace(cfg, encoder=replace(cfg.encoder, other_cav_plan_input=True))).eval()
+    assert model.cav_plan_embed is None
+    batch = make_batch()
+    a = model(prepare_batch(batch), use_gt_context=True)
+    b = model(prepare_batch(_with_cav_plan(batch, 5.0)), use_gt_context=True)
+    assert not torch.allclose(a["q9_traj"], b["q9_traj"])  # through the encoder
+
+
+def test_q8_own_plan_embedding_is_separate():
+    """Q8 reads own_plan through its own embedding; the shared one no longer feeds Q8."""
+    model = _model()
+    assert model.q8_plan_embed is not None
+    batch = make_batch()
+    mb = prepare_batch(batch)
+    base = model(mb, use_gt_context=True)
+    with torch.no_grad():
+        for p in model.plan_embed.parameters():
+            p.add_(0.5)
+    shared = model(mb, use_gt_context=True)
+    torch.testing.assert_close(base["q8_speed_logits"], shared["q8_speed_logits"])  # Q7 answer is the label here
+    assert not torch.allclose(base["q1_logit"][base["det_valid"]], shared["q1_logit"][base["det_valid"]])
+    with torch.no_grad():
+        for p in model.q8_plan_embed.parameters():
+            p.add_(0.5)
+    assert not torch.allclose(shared["q8_speed_logits"], model(mb, use_gt_context=True)["q8_speed_logits"])
+    legacy = _model(q8_own_plan_embed=False)
+    assert legacy.q8_plan_embed is None
+
+
+# --------------------------------------------------------------------------- supplementary switches
+
+def _zero_last_layer(head):
+    last = head[-1] if isinstance(head, torch.nn.Sequential) else head.net[-1]
+    torch.nn.init.zeros_(last.weight)
+    torch.nn.init.zeros_(last.bias)
+
+
+def test_constant_velocity_plan_matches_s0_and_any_frame():
+    """p(t) + 5 (k + 1) (p(t) - p(t-1)), the S0 formula; the same trajectory in ego and asker frames."""
+    from smallgot.models.direct_planner import constant_velocity_plan
+
+    batch = make_batch()
+    ego = prepare_batch(batch, asker_frame=False)
+    local = prepare_batch(batch)
+    state = ego.encoder["asker_state"][..., :2]
+    k = torch.arange(1, 7).float().view(1, 6, 1) * 5
+    expected = state[:, 1:2] + k * (state[:, 1:2] - state[:, 0:1])
+    torch.testing.assert_close(constant_velocity_plan(ego.encoder), expected)
+    torch.testing.assert_close(local.frame.points_to_ego(constant_velocity_plan(local.encoder)), expected)
+    no_prev = prepare_batch(make_batch(has_prev=False))
+    cv = constant_velocity_plan(no_prev.encoder)
+    torch.testing.assert_close(cv, no_prev.encoder["asker_state"][:, 1:2, :2].expand_as(cv))
+
+
+@pytest.mark.parametrize("name", ["s1", "s3"])
+def test_cv_residual_adds_the_constant_velocity_plan(name):
+    from smallgot.models.direct_planner import constant_velocity_plan
+
+    torch.manual_seed(0)
+    cfg = S3Config(**SMALL, q9_cv_residual=True)
+    model = (SmallGoT(cfg) if name == "s3" else DirectPlanner(matched_s1_config(cfg))).eval()
+    assert getattr(model.config, "q9_cv_residual")
+    _zero_last_layer(model.q9_head)
+    mb = prepare_batch(make_batch())
+    torch.testing.assert_close(model(mb)["q9_traj"], constant_velocity_plan(mb.encoder))
+
+
+def test_residual_off_keeps_the_head_output():
+    torch.manual_seed(0)
+    model = SmallGoT(S3Config(**SMALL)).eval()
+    _zero_last_layer(model.q9_head)
+    assert torch.count_nonzero(model(prepare_batch(make_batch()))["q9_traj"]) == 0
+
+
+def test_constant_velocity_own_plan_ignores_the_true_plan():
+    """own_plan_source="constant_velocity": no head reads the true plan, in training or testing."""
+    model = _model(own_plan_source="constant_velocity")
+    batch = make_batch()
+    for gt in (True, False):
+        a = model(prepare_batch(batch), use_gt_context=gt)
+        b = model(prepare_batch(_with_own_plan(batch, 5.0)), use_gt_context=gt)
+        for k in a:
+            torch.testing.assert_close(a[k], b[k], msg=k)
+    with pytest.raises(ValueError):
+        _model(own_plan_source="future")

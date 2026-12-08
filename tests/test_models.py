@@ -102,3 +102,11 @@ def test_s1_can_overfit_one_batch():
 
 def test_parameter_count_is_reported():
     assert count_parameters(DirectPlanner()) > 0
+
+
+def test_s1_does_not_read_the_other_cav_plan():
+    model = _s1()
+    batch = make_batch()
+    ref = model(prepare_batch(batch))["q9_traj"]
+    changed = {**batch, "encoder": {**batch["encoder"], "other_cav_plan": batch["encoder"]["other_cav_plan"] + 10.0}}
+    torch.testing.assert_close(model(prepare_batch(changed))["q9_traj"], ref)

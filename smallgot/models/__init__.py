@@ -1,6 +1,6 @@
 from torch import nn
 
-from smallgot.models.adapter import OWN_PLAN_HEADS, AskerFrame, ModelBatch, prepare_batch
+from smallgot.models.adapter import OTHER_CAV_PLAN_HEADS, OWN_PLAN_HEADS, AskerFrame, ModelBatch, prepare_batch
 from smallgot.models.config import (
     ENCODER_SWEEP,
     PARAM_MATCH_TOLERANCE,
@@ -24,6 +24,7 @@ __all__ = [
     "AskerFrame",
     "DirectPlanner",
     "ModelBatch",
+    "OTHER_CAV_PLAN_HEADS",
     "OWN_PLAN_HEADS",
     "prepare_batch",
     "ENCODER_SWEEP",

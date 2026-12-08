@@ -1,9 +1,9 @@
 {
   "model": "s5",
   "seed": 2,
-  "source_checkpoint": "results/s3/seed2/best.pt",
-  "parameters": 844333,
-  "device": "cpu",
+  "source_checkpoint": "runs/final3/main/s3/seed2/best.pt",
+  "parameters": 862509,
+  "device": "mps",
   "model_config": {
     "encoder": {
       "kind": "transformer",
@@ -13,7 +13,8 @@
       "ff_dim": 256,
       "dropout": 0.1,
       "pos_scale": 0.02,
-      "size_scale": 0.2
+      "size_scale": 0.2,
+      "other_cav_plan_input": false
     },
     "head": {
       "hidden": 128,
@@ -36,6 +37,9 @@
     "q4_rule_merge": false,
     "q7_rule_merge": false,
     "cav_match_radius": 3.0,
+    "q8_own_plan_embed": true,
+    "q9_cv_residual": false,
+    "own_plan_source": "true",
     "graph": "simplified_prediction"
   }
 }
