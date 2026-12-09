@@ -1,0 +1,65 @@
+{
+  "model": "s4",
+  "seed": 0,
+  "parameters": 862509,
+  "device": "mps",
+  "train": {
+    "lr": 0.0003,
+    "weight_decay": 0.01,
+    "batch_size": 64,
+    "max_epochs": 100,
+    "warmup_ratio": 0.03,
+    "min_lr_ratio": 0.01,
+    "grad_clip_norm": 1.0,
+    "early_stop_metric": "val_q9_l2_official_avg",
+    "selection_window": 3,
+    "early_stop_patience": 10,
+    "min_epochs": 25,
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "device": "auto",
+    "num_workers": 0
+  },
+  "model_config": {
+    "encoder": {
+      "kind": "transformer",
+      "d_model": 128,
+      "num_layers": 3,
+      "num_heads": 4,
+      "ff_dim": 256,
+      "dropout": 0.1,
+      "pos_scale": 0.02,
+      "size_scale": 0.2,
+      "other_cav_plan_input": false
+    },
+    "head": {
+      "hidden": 128,
+      "num_layers": 1
+    },
+    "loss_weights": {
+      "q1": 1.0,
+      "q2": 1.0,
+      "q3": 1.0,
+      "q4": 1.0,
+      "q5": 1.0,
+      "q6": 1.0,
+      "q7": 1.0,
+      "q8": 1.0,
+      "q9": 1.0
+    },
+    "teacher_forcing": true,
+    "obj_threshold": 0.5,
+    "context_mode": "objects",
+    "q4_rule_merge": false,
+    "q7_rule_merge": false,
+    "cav_match_radius": 3.0,
+    "q8_own_plan_embed": true,
+    "q9_cv_residual": false,
+    "own_plan_source": "true",
+    "graph": "simplified_perception"
+  },
+  "dataset_kwargs": {}
+}

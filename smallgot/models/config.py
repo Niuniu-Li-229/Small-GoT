@@ -32,9 +32,14 @@ PARAM_MATCH_TOLERANCE = 0.10
 GOT_NODES = ("q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9")
 
 # Reasoning graphs (V2V-GoT Fig. 4). "full" = S3; "simplified_prediction" = S5 (Fig. 4c: Q6 and
-# Q7 are skipped and Q8 reads Q5's answer; test-time only, on the S3 weights, as in the paper).
-# "simplified_perception" (S4, Fig. 4b) is not implemented yet.
-GRAPHS = ("full", "simplified_prediction")
+# Q7 are skipped and Q8 reads Q5's answer; test-time only, on the S3 weights, as in the paper);
+# "simplified_perception" = S4 (Fig. 4b: Q1-Q3 are skipped and Q4 answers without context; a
+# separately trained model, see SmallGoT).
+GRAPHS = ("full", "simplified_prediction", "simplified_perception")
+
+# S4's extra training loss: the Q4 head answering without the Q1/Q3 context (the paper's
+# additional "Q4 without context" training samples). Weighted like Q4 (see S3Config.loss_weights).
+Q4_NO_CONTEXT = "q4_no_context"
 
 
 @dataclass
@@ -67,6 +72,7 @@ class S3Config:
 
     encoder: EncoderConfig = field(default_factory=EncoderConfig)
     head: HeadConfig = field(default_factory=lambda: HeadConfig(hidden=128, num_layers=1))
+    # (S4's extra Q4_NO_CONTEXT loss takes the "q4" weight unless it has its own entry.)
     loss_weights: dict[str, float] = field(default_factory=lambda: {n: 1.0 for n in GOT_NODES})
     # Train with ground-truth parent answers as context, test with model outputs (paper setting).
     # Parent answers are always passed as discrete values (0/1 flags, one-hots, positions).
@@ -97,7 +103,8 @@ class S3Config:
     q9_cv_residual: bool = False
     own_plan_source: str = "true"
     # Which reasoning graph forward() runs (see GRAPHS). Every graph builds the same modules, so
-    # S3 checkpoints load unchanged into a "simplified_prediction" model.
+    # S3 checkpoints load unchanged into a "simplified_prediction" model, and S4 checkpoints into
+    # a "full" one. "simplified_perception" also changes training (the extra Q4_NO_CONTEXT loss).
     graph: str = "full"
 
 

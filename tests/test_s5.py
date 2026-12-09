@@ -42,6 +42,17 @@ def test_load_s3_keeps_weights_and_switches_graph(tmp_path):
     torch.testing.assert_close(out["q4_logit"], trained(mb)["q4_logit"])
 
 
+def test_load_s3_accepts_s4_runs_for_the_full_graph_check(tmp_path):
+    from dataclasses import replace
+
+    run, _ = _fake_s3_run(tmp_path, model_name="s4")
+    cfg = json.loads((run / "config.json").read_text())
+    cfg["model_config"] = asdict(replace(SMALL, graph="simplified_perception"))
+    (run / "config.json").write_text(json.dumps(cfg))
+    full = load_s3(run, graph="full")
+    assert full.config.graph == "full" and "q1_logit" in full(prepare_batch(make_batch()))
+
+
 def test_load_s3_rejects_other_models(tmp_path):
     run, _ = _fake_s3_run(tmp_path, model_name="s1")
     with pytest.raises(ValueError):
