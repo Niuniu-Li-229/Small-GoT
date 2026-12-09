@@ -46,6 +46,12 @@ replaces own_plan with that extrapolation (no future information) for every head
 * ``"simplified_prediction"`` (S5, Fig. 4c): Q6 and Q7 are skipped and Q8 reads Q5's answer in
   place of Q7's (same encoding: Q5 and Q7 both describe the Q4 objects). As in the paper this is
   a test-time change on the S3 weights; the modules are the same, so S3 checkpoints load as is.
+* ``"simplified_perception"`` (S4, Fig. 4b): a separately trained model. As in the paper (Sec.
+  V-C-1), it is trained on the whole training set (all nine nodes, as S3) plus one extra Q4
+  sample per training sample asked *without context*: here the same Q4 head is run a second time
+  with the Q1 / Q3 context empty (no flags, nothing pooled; own_plan stays, as it is part of the
+  Q4 question) and scored against the same Q4 label (loss ``q4_no_context``). In eval mode the
+  graph is Fig. 4b: Q1-Q3 are skipped and Q4 answers without context; Q5-Q9 are as in S3.
 """
 
 from __future__ import annotations
@@ -58,7 +64,7 @@ from torch import Tensor, nn
 
 from smallgot.models.adapter import ModelBatch
 from smallgot.models.answers import s3_answers, select_objects
-from smallgot.models.config import GRAPHS, S3Config
+from smallgot.models.config import GRAPHS, Q4_NO_CONTEXT, S3Config
 from smallgot.models.constants import CURRENT, MATCH_DIST, NUM_MOTION, NUM_SPEED, NUM_STEER, NUM_WAYPOINTS
 from smallgot.models.direct_planner import constant_velocity_plan, l2_displacement, mlp_head
 from smallgot.models.encoder import EncodedScene, SceneEncoder
@@ -152,6 +158,8 @@ class SmallGoT(nn.Module):
             raise ValueError(f"unknown graph {cfg.graph!r} (expected one of {GRAPHS})")
         if cfg.own_plan_source not in ("true", "constant_velocity"):
             raise ValueError(f"unknown own_plan_source {cfg.own_plan_source!r}")
+        if cfg.graph == "simplified_perception" and cfg.q4_rule_merge:
+            raise ValueError("the simplified perception graph needs the Q4 head (q4_rule_merge=False)")
         enc = cfg.encoder
         d, h, p = enc.d_model, cfg.head, enc.dropout
         self.pos_scale = enc.pos_scale
@@ -207,29 +215,39 @@ class SmallGoT(nn.Module):
         per_det = lambda *xs: torch.cat([x if x.dim() == 3 else x.unsqueeze(1).expand(-1, n, -1)  # noqa: E731
                                          for x in xs], -1)
         out: dict[str, Tensor] = {"det_valid": valid, "det_xy": det_xy}
+        q4_with_context = lambda q1, q3: self._logit(self.q4_head(per_det(  # noqa: E731
+            tok, plan_n, q1.unsqueeze(-1), pool_flagged(tok, q1), q3.unsqueeze(-1), pool_flagged(tok, q3))), valid)
+        no_context = torch.zeros_like(valid, dtype=tok.dtype)  # no flagged object
 
-        # Q1 <- plan;  Q2 <- (nothing).
-        out["q1_logit"] = self._logit(self.q1_head(per_det(tok, plan_n)), valid)
-        out["q2_logit"] = self._logit(self.q2_head(tok), valid)
-        q1 = self._flags(lab, out, "q1", valid, det_xy)
-        q2 = self._flags(lab, out, "q2", valid, det_xy)
-
-        # Q3 <- plan + Q2.
-        out["q3_logit"] = self._logit(
-            self.q3_head(per_det(tok, plan_n, q2.unsqueeze(-1), pool_flagged(tok, q2))), valid)
-        q3 = self._flags(lab, out, "q3", valid, det_xy)
-
-        # Q4 <- plan + Q1 + Q3 (or the rule Q4 = Q1 OR Q3, exact on the labels).
-        if self.q4_head is None:
-            p4 = torch.maximum(torch.sigmoid(out["q1_logit"]), torch.sigmoid(out["q3_logit"]))
-            out["q4_logit"] = torch.logit(p4.clamp(1e-6, 1 - 1e-6)).masked_fill(~valid, -1e4)
+        # S4 (simplified perception) runs the full perception graph in training only (module docstring).
+        if self.config.graph == "simplified_perception" and not self.training:
+            # Fig. 4b: Q1-Q3 are skipped; Q4 <- plan only (empty Q1 / Q3 context).
+            out["q4_logit"] = q4_with_context(no_context, no_context)
         else:
-            x = per_det(tok, plan_n, q1.unsqueeze(-1), pool_flagged(tok, q1),
-                        q3.unsqueeze(-1), pool_flagged(tok, q3))
-            out["q4_logit"] = self._logit(self.q4_head(x), valid)
+            # Q1 <- plan;  Q2 <- (nothing).
+            out["q1_logit"] = self._logit(self.q1_head(per_det(tok, plan_n)), valid)
+            out["q2_logit"] = self._logit(self.q2_head(tok), valid)
+            q1 = self._flags(lab, out, "q1", valid, det_xy)
+            q2 = self._flags(lab, out, "q2", valid, det_xy)
+
+            # Q3 <- plan + Q2.
+            out["q3_logit"] = self._logit(
+                self.q3_head(per_det(tok, plan_n, q2.unsqueeze(-1), pool_flagged(tok, q2))), valid)
+            q3 = self._flags(lab, out, "q3", valid, det_xy)
+
+            # Q4 <- plan + Q1 + Q3 (or the rule Q4 = Q1 OR Q3, exact on the labels).
+            if self.q4_head is None:
+                p4 = torch.maximum(torch.sigmoid(out["q1_logit"]), torch.sigmoid(out["q3_logit"]))
+                out["q4_logit"] = torch.logit(p4.clamp(1e-6, 1 - 1e-6)).masked_fill(~valid, -1e4)
+            else:
+                out["q4_logit"] = q4_with_context(q1, q3)
+            out.update({"ctx_q1": q1, "ctx_q2": q2, "ctx_q3": q3})  # context passed downstream
+            if self.config.graph == "simplified_perception":
+                # S4 training: the extra Q4 sample without context (same head, same label).
+                out[f"{Q4_NO_CONTEXT}_logit"] = q4_with_context(no_context, no_context)
         q4 = self._flags(lab, out, "q4", valid, det_xy)
         pooled4 = pool_flagged(tok, q4)
-        out.update({"ctx_q1": q1, "ctx_q2": q2, "ctx_q3": q3, "ctx_q4": q4})  # context passed downstream
+        out["ctx_q4"] = q4
 
         # Q5 <- plan + Q4: motion and 3 s position of each detection.
         y5 = self.q5_head(per_det(tok, plan_n, q4.unsqueeze(-1), pooled4))
@@ -371,22 +389,28 @@ class SmallGoT(nn.Module):
     def compute_loss(self, out: Mapping[str, Tensor], batch: ModelBatch) -> dict[str, Tensor]:
         """Weighted sum of the node losses. Also returns each node loss and Q9 L2 (m).
 
-        Nodes the graph skips (Q6 and Q7 in the simplified prediction graph) have no loss.
+        Nodes the graph skipped (Q6 and Q7 in the simplified prediction graph, Q1-Q3 in the
+        simplified perception graph at test time) have no loss. S4 in training adds the
+        ``q4_no_context`` loss: the Q4 label, for the Q4 head run without context.
         """
         lab = batch.labels
         valid = out["det_valid"]
         losses: dict[str, Tensor] = {}
-        full = self.config.graph == "full"
 
-        for q in ("q1", "q2", "q3") + (("q4",) if self.q4_head is not None else ()):
-            losses[q] = bce(out[f"{q}_logit"], lab[f"det_{q}"], valid)
+        for q in ("q1", "q2", "q3"):
+            if f"{q}_logit" in out:
+                losses[q] = bce(out[f"{q}_logit"], lab[f"det_{q}"], valid)
+        if self.q4_head is not None:
+            losses["q4"] = bce(out["q4_logit"], lab["det_q4"], valid)
+        if f"{Q4_NO_CONTEXT}_logit" in out:
+            losses[Q4_NO_CONTEXT] = bce(out[f"{Q4_NO_CONTEXT}_logit"], lab["det_q4"], valid)
 
-        for q in ("q5",) + (("q7",) if full and self.q7_head is not None else ()):
+        for q in ("q5",) + (("q7",) if "q7_future" in out and self.q7_head is not None else ()):
             pos = (lab[f"det_{q}"] > 0) & valid
             losses[q] = (ce(out[f"{q}_motion_logits"], lab[f"det_{q}_motion"], pos & (lab[f"det_{q}_motion"] >= 0))
                          + point_l2(out[f"{q}_future"], lab[f"det_{q}_future_3s"], pos))
 
-        if full:
+        if "q6_notable_logit" in out:
             has = batch.encoder["other_cav_valid"]
             losses["q6"] = (bce(out["q6_notable_logit"], lab["q6"]["notable"], has)
                             + ce(out["q6_motion_logits"], lab["q6"]["motion"], has & (lab["q6"]["motion"] >= 0))
@@ -399,7 +423,7 @@ class SmallGoT(nn.Module):
         q9_l2 = l2_displacement(out["q9_traj"], lab["q9"]["traj"]).mean()
         losses["q9"] = q9_l2
 
-        w = self.config.loss_weights
+        w = {Q4_NO_CONTEXT: self.config.loss_weights["q4"], **self.config.loss_weights}
         total = sum(w[k] * v for k, v in losses.items())
         result = {"loss": total, "q9_l2": q9_l2.detach()}
         result.update({f"loss_{k}": v.detach() for k, v in losses.items()})

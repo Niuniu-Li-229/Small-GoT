@@ -302,6 +302,105 @@ def test_simplified_prediction_loss_and_leak_rules():
         torch.testing.assert_close(a[k], c[k], msg=k)
 
 
+# ------------------------------------------------------------- S4: simplified perception graph
+
+def _s4(**kwargs) -> SmallGoT:
+    return _model(graph="simplified_perception", **kwargs)
+
+
+def _with_weights(model: SmallGoT, graph: str) -> SmallGoT:
+    """Same weights and config as `model`, on another graph (strict load: same modules)."""
+    from dataclasses import replace
+
+    other = SmallGoT(replace(model.config, graph=graph)).train(model.training)
+    other.load_state_dict(model.state_dict())
+    return other
+
+
+@pytest.mark.parametrize("gt", [False, True])
+def test_simplified_perception_skips_q1_to_q3_at_test_time(gt):
+    s4 = _s4(obj_threshold=0.0)
+    mb = prepare_batch(make_batch())
+    out = s4(mb, use_gt_context=gt)
+    assert not any(k.startswith(("q1_", "q2_", "q3_", "ctx_q1", "ctx_q2", "ctx_q3", "q4_no_context")) for k in out)
+    for k in ("q4_logit", "q5_future", "q6_notable_logit", "q7_future", "q8_speed_logits", "q9_traj", "ctx_q4"):
+        assert k in out, k
+    # Q1-Q3 heads are not used: changing them changes nothing.
+    other = _with_weights(s4, "simplified_perception")
+    with torch.no_grad():
+        for head in (other.q1_head, other.q2_head, other.q3_head):
+            for p in head.parameters():
+                p.add_(1.0)
+    b = other(mb, use_gt_context=gt)
+    for k in out:
+        torch.testing.assert_close(out[k], b[k], msg=k)
+
+
+def test_simplified_perception_q4_has_no_context_but_reads_own_plan():
+    s4 = _s4()
+    mb = prepare_batch(make_batch())
+    valid = mb.encoder["det_mask"][:, 1]
+    # Test-time Q4 = the training-time "no context" Q4 output (same head, same empty context).
+    test_q4 = s4(mb)["q4_logit"]
+    train_q4 = s4.train()(mb)["q4_no_context_logit"]  # dropout 0, so train and eval agree
+    torch.testing.assert_close(test_q4, train_q4)
+    # ... and differs from Q4 with the Q1/Q3 context of the full graph (same weights).
+    full_q4 = _with_weights(s4.eval(), "full")(mb, use_gt_context=True)["q4_logit"]
+    assert not torch.allclose(test_q4[valid], full_q4[valid])
+    # own_plan is part of the Q4 question, with or without context.
+    moved = s4(prepare_batch(_with_own_plan(make_batch(), 5.0)))["q4_logit"]
+    assert not torch.allclose(test_q4[valid], moved[valid])
+
+
+def test_simplified_perception_training_is_s3_plus_the_no_context_q4_loss():
+    s3 = _model().train()
+    s4 = _with_weights(s3, "simplified_perception")
+    mb = prepare_batch(make_batch())
+    a, b = s3(mb), s4(mb)
+    assert "q4_no_context_logit" not in a and "q4_no_context_logit" in b
+    for k in a:  # the full graph, unchanged
+        torch.testing.assert_close(a[k], b[k], msg=k)
+    la, lb = s3.compute_loss(a, mb), s4.compute_loss(b, mb)
+    assert "loss_q4_no_context" not in la and torch.isfinite(lb["loss_q4_no_context"])
+    torch.testing.assert_close(lb["loss"], la["loss"] + lb["loss_q4_no_context"])  # weight 1
+    for q in ("q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9"):
+        torch.testing.assert_close(la[f"loss_{q}"], lb[f"loss_{q}"], msg=q)
+
+
+def test_simplified_perception_eval_loss_and_leak_rules():
+    s4 = _s4()
+    batch = make_batch()
+    mb = prepare_batch(batch)
+    loss = s4.compute_loss(s4(mb), mb)
+    assert not any(f"loss_{q}" in loss for q in ("q1", "q2", "q3", "q4_no_context"))
+    assert "loss_q4" in loss and torch.isfinite(loss["loss"])
+    a = s4(mb)
+    c = s4(prepare_batch(_scramble_labels(batch)))  # test-time outputs never read labels
+    for k in a:
+        torch.testing.assert_close(a[k], c[k], msg=k)
+    for delta in (0.1, 1.0, 10.0):  # Q9 depends on own_plan only through the Q8 class
+        b = s4(prepare_batch(_with_own_plan(batch, delta)))
+        same = ((a["q8_speed_logits"].argmax(-1) == b["q8_speed_logits"].argmax(-1))
+                & (a["q8_steer_logits"].argmax(-1) == b["q8_steer_logits"].argmax(-1)))
+        assert torch.equal(a["q9_traj"][same], b["q9_traj"][same]), delta
+
+
+def test_s4_and_s3_checkpoints_are_interchangeable():
+    """Same modules: S4 weights load strictly into S3 (sanity check on the full graph) and back."""
+    s4, s3 = _s4(), _model()
+    assert s4.state_dict().keys() == s3.state_dict().keys()
+    assert count_parameters(s4) == count_parameters(s3)
+    full = _with_weights(s4, "full")
+    out = full(prepare_batch(make_batch()))
+    assert "q1_logit" in out and "q7_future" in out and "q4_no_context_logit" not in out
+    _with_weights(s3, "simplified_perception")  # strict load the other way
+
+
+def test_simplified_perception_needs_the_q4_head():
+    with pytest.raises(ValueError):
+        _s4(q4_rule_merge=True)
+
+
 def _with_cav_plan(batch, delta):
     out = copy.deepcopy(batch)
     out["encoder"]["other_cav_plan"] = out["encoder"]["other_cav_plan"] + delta

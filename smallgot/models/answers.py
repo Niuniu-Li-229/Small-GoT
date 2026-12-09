@@ -5,6 +5,7 @@ The answers have exactly the structure of ``batch["labels"]`` (minus the per-det
 ego(t) frame, so evaluation code can treat answers and labels the same way:
 
     q1..q4: {"pos": [B, 3, 2], "valid": [B, 3]}
+            (q1..q3 are absent when the graph skips them: S4, simplified perception)
     q5, q7: {"pos", "valid", "motion": [B, 3] (-1 = none), "future_3s": [B, 3, 2]}
     q6:     {"notable": [B], "motion": [B], "pos": [B, 2], "future_3s": [B, 2]}
             (q6 and q7 are absent when the graph skips them: S5, simplified prediction)
@@ -82,10 +83,11 @@ def s3_answers(out: Mapping[str, Tensor], batch: ModelBatch, threshold: float = 
     """Answers of all nine nodes from SmallGoT outputs (run the model in eval mode)."""
     frame, valid, det_xy = batch.frame, out["det_valid"], out["det_xy"]
     answers = {}
-    for q in ("q1", "q2", "q3", "q4"):
-        answers[q], idx = _objects(frame, torch.sigmoid(out[f"{q}_logit"]), det_xy, valid, threshold)
-        if q == "q4":
-            q4_index = idx
+    # Nodes the graph skipped (Q1-Q3 in S4, simplified perception) are left out.
+    for q in ("q1", "q2", "q3"):
+        if f"{q}_logit" in out:
+            answers[q], _ = _objects(frame, torch.sigmoid(out[f"{q}_logit"]), det_xy, valid, threshold)
+    answers["q4"], q4_index = _objects(frame, torch.sigmoid(out["q4_logit"]), det_xy, valid, threshold)
     # Q5 and Q7 describe the Q4 objects. Nodes the graph skipped (Q6, Q7 in S5) are left out.
     for q in ("q5", "q7"):
         if f"{q}_future" in out:

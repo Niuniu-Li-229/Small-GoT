@@ -51,6 +51,16 @@ def test_s5_answers_leave_out_q6_and_q7():
     assert _shapes(answers) == _shapes(labels)
 
 
+def test_s4_answers_leave_out_q1_to_q3():
+    model = SmallGoT(S3Config(encoder=SMALL_ENC, head=HeadConfig(hidden=32), graph="simplified_perception")).eval()
+    batch = make_batch()
+    mb = prepare_batch(batch)
+    answers = model.to_answers(model(mb), mb)
+    labels = {k: v for k, v in batch["labels"].items()
+              if not k.startswith("det_") and k not in ("q1", "q2", "q3")}
+    assert _shapes(answers) == _shapes(labels)
+
+
 def test_oracle_outputs_reproduce_labels_in_ego_frame():
     """Outputs equal to the (asker-frame) labels must come back as the ego-frame labels."""
     model = SmallGoT(S3Config(encoder=SMALL_ENC, head=HeadConfig(hidden=32))).eval()

@@ -1,7 +1,12 @@
-"""Train S1 (direct planner) or S3 (Small-GoT), select on validation, export test answers.
+"""Train S1 (direct planner), S3 (Small-GoT) or S4, select on validation, export test answers.
 
     python -m smallgot.training.train --model s3 --seed 0 1 2 --lr 3e-4 --dropout 0.1
+    python -m smallgot.training.train --model s4 --seed 0 1 2                         # S4, S3's settings
     python -m smallgot.training.train --model s1 --seed 0 --epochs 1 --max-steps 20   # smoke run
+
+S4 (simplified perception, V2V-GoT Fig. 4b) is S3 trained with the paper's extra "Q4 without
+context" samples and tested on the simplified perception graph (``SmallGoT`` docstring). It uses
+S3's settings; validation, model selection and test all run on the S4 graph.
 
 Both models use the same data splits (train / val = VAL_SCENARIOS / test), schedule and
 selection rule (lowest validation Q9 L2, official definition, averaged over the last
@@ -67,13 +72,18 @@ def set_seed(seed: int) -> None:
 
 
 def build_model(name: str, s3_config: S3Config | None = None) -> nn.Module:
-    """'s1' or 's3'. S1 shares S3's encoder config and is sized to S3's parameter count."""
+    """'s1', 's3' or 's4'. S1 shares S3's encoder config and is sized to S3's parameter count.
+
+    S4 is S3's config on the simplified perception graph (same modules, so the same size).
+    """
     s3_config = s3_config or S3Config()
     if name == "s3":
         return SmallGoT(s3_config)
+    if name == "s4":
+        return SmallGoT(replace(s3_config, graph="simplified_perception"))
     if name == "s1":
         return DirectPlanner(matched_s1_config(s3_config))
-    raise ValueError(f"unknown model {name!r} (expected 's1' or 's3')")
+    raise ValueError(f"unknown model {name!r} (expected 's1', 's3' or 's4')")
 
 
 def make_loader(split: str, cfg: TrainConfig, shuffle: bool, seed: int, **dataset_kwargs) -> DataLoader:
@@ -270,18 +280,18 @@ def train(
 
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--model", choices=["s1", "s3"], required=True)
+    p.add_argument("--model", choices=["s1", "s3", "s4"], required=True)
     p.add_argument("--seed", type=int, nargs="+", default=[0])
     p.add_argument("--epochs", type=int, default=None, help="override TrainConfig.max_epochs")
     p.add_argument("--max-steps", type=int, default=None, help="batches per epoch (smoke runs)")
     p.add_argument("--out", default="runs")
     p.add_argument("--device", default="auto")
     p.add_argument("--min-epochs", type=int, default=None,
-                   help=f"first epoch that may be selected (default: {S3_MIN_EPOCHS} for s3, 0 for s1)")
+                   help=f"first epoch that may be selected (default: {S3_MIN_EPOCHS} for s3 and s4, 0 for s1)")
     p.add_argument("--lr", type=float, default=None, help="default: TrainConfig.lr")
     p.add_argument("--dropout", type=float, default=None, help="encoder and head dropout (default: EncoderConfig)")
     p.add_argument("--q8-plan-embed", action=argparse.BooleanOptionalAction, default=True,
-                   help="S3 only: Q8 reads own_plan through its own embedding")
+                   help="S3 / S4 only: Q8 reads own_plan through its own embedding")
     p.add_argument("--cv-residual", action="store_true",
                    help="supplementary: Q9 = constant-velocity extrapolation + learned correction")
     p.add_argument("--own-plan-source", choices=["true", "constant_velocity"], default="true",
@@ -291,7 +301,8 @@ def main(argv: list[str] | None = None) -> None:
     cfg = TrainConfig(device=args.device)
     if args.epochs is not None:
         cfg = replace(cfg, max_epochs=args.epochs)
-    min_epochs = args.min_epochs if args.min_epochs is not None else (S3_MIN_EPOCHS if args.model == "s3" else 0)
+    min_epochs = (args.min_epochs if args.min_epochs is not None
+                  else (S3_MIN_EPOCHS if args.model in ("s3", "s4") else 0))
     cfg = replace(cfg, min_epochs=min_epochs)
     if args.lr is not None:
         cfg = replace(cfg, lr=args.lr)

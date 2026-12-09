@@ -20,20 +20,46 @@ def test_q9_l2_sums_uses_1_2_3_second_waypoints():
     assert s["q9_l2_avg"] == pytest.approx(2 * (2 + 4 + 6) / 3)
 
 
-@pytest.mark.parametrize("name", ["s1", "s3"])
+@pytest.mark.parametrize("name", ["s1", "s3", "s4"])
 def test_evaluate_and_predict_on_fake_batches(name, tmp_path):
     torch.manual_seed(0)
     model = build_model(name, SMALL)
     loader = [make_batch(seed=0), make_batch(seed=1)]
     metrics = evaluate(model, loader, torch.device("cpu"))
     assert metrics["q9_l2_avg"] > 0 and "loss" in metrics
-    assert ("q8_speed_acc" in metrics) == ("q8_l1" in metrics) == (name == "s3")
+    assert ("q8_speed_acc" in metrics) == ("q8_l1" in metrics) == (name != "s1")
+    assert ("loss_q1" in metrics) == (name == "s3")  # S4 skips Q1-Q3 at test time
     path = tmp_path / "pred.jsonl"
     assert predict(model, loader, torch.device("cpu"), path) == 6
     rec = json.loads(path.read_text().splitlines()[0])
     assert set(rec) == {"scenario", "t", "asker", "answers"}
     assert len(rec["answers"]["q9"]["traj"]) == 6
-    assert ("q4" in rec["answers"]) == (name == "s3")
+    assert ("q4" in rec["answers"]) == (name != "s1")
+    assert ("q1" in rec["answers"]) == (name == "s3")
+
+
+def test_s4_is_s3_on_the_simplified_perception_graph():
+    s3, s4 = build_model("s3", SMALL), build_model("s4", SMALL)
+    assert s3.config.graph == "full" and s4.config.graph == "simplified_perception"
+    assert s3.state_dict().keys() == s4.state_dict().keys()
+
+
+def test_s4_training_run_uses_the_s4_graph(tmp_path, monkeypatch):
+    """Training adds the no-context Q4 loss; validation and test run Fig. 4b (no Q1-Q3)."""
+    import smallgot.training.train as train_mod
+    from smallgot.training.config import TrainConfig
+
+    monkeypatch.setattr(train_mod, "make_loader", lambda *a, **k: [make_batch(seed=0), make_batch(seed=1)])
+    cfg = TrainConfig(max_epochs=2, device="cpu")
+    res = train_mod.train("s4", seed=0, cfg=cfg, s3_config=SMALL, out_dir=tmp_path)
+    run = tmp_path / "s4" / "seed0"
+    assert json.loads((run / "config.json").read_text())["model_config"]["graph"] == "simplified_perception"
+    epoch = json.loads((run / "metrics.jsonl").read_text().splitlines()[0])
+    assert "train_loss_q4_no_context" in epoch and "train_loss_q1" in epoch
+    assert "val_loss_q1" not in epoch and "val_loss_q4_no_context" not in epoch
+    assert "test_loss_q1" not in res and "test_q8_l1" in res
+    rec = json.loads((run / "test_predictions.jsonl").read_text().splitlines()[0])
+    assert "q1" not in rec["answers"] and "q4" in rec["answers"]
 
 
 def test_unknown_model_name():
