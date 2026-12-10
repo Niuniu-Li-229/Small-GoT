@@ -43,6 +43,7 @@ runs/official/<model>/.../q<k>.txt / .json    官方输出（原文 + 解析后�
               │
               ▼
 smallgot/eval/report.py                      各模型 3 个种子的均值 ± 标准差表格
+smallgot/eval/charts.py                      图（docs/figures/*.png，用于 eval_charts.md）
 ```
 
 - 官方脚本每次只评一个节点，所以**每个模型 × 种子 × 节点**各一个 `merge.jsonl`。
@@ -131,6 +132,7 @@ py -m pytest -q tests/test_sentences.py tests/test_merge.py tests/test_s0.py tes
 | [`smallgot/eval/official.py`](../smallgot/eval/official.py) | 运行官方脚本，保存原始输出并解析指标 |
 | [`smallgot/eval/report.py`](../smallgot/eval/report.py) | 汇总表格（均值 ± 标准差，标准差为样本标准差） |
 | [`smallgot/eval/cost.py`](../smallgot/eval/cost.py) | 成本测量：参数量、训练时间、推理计时、通信数据量 |
+| [`smallgot/eval/charts.py`](../smallgot/eval/charts.py) | 画 [`eval_charts.md`](eval_charts.md) 用的图，输出到 `docs/figures/` |
 | `tests/test_sentences.py`、`test_merge.py`、`test_s0.py`、`test_official.py`、`test_cost.py` | 单元测试（32 个，不需要数据） |
 
 **输出目录**（`runs/` 不在 git 里，随时可以重新生成）：
