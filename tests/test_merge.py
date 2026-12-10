@@ -44,17 +44,16 @@ def test_rows_keep_raw_fields_and_add_outputs():
 
 def test_truth_rows_have_zero_l2():
     l2 = q9_l2(build_truth_rows(FakeData(), "q9"))
-    assert l2["official"]["avg"] == 0 and l2["point"]["avg"] == 0
+    assert l2["avg"] == 0
 
 
 def test_l2_constant_shift():
     l2 = q9_l2(build_rows(FakeData(), predictions((3.0, 4.0)), "q9"))
-    for kind in ("official", "point"):
-        for k in ("1s", "2s", "3s", "avg"):
-            assert l2[kind][k] == pytest.approx(5.0)
+    for k in ("1s", "2s", "3s", "avg"):
+        assert l2[k] == pytest.approx(5.0)
 
 
-def test_official_l2_averages_waypoints_up_to_the_horizon():
+def test_l2_averages_waypoints_up_to_the_horizon():
     data = FakeData()
     rows = build_truth_rows(data, "q9")
     traj = np.array(TRAJ)
@@ -62,12 +61,10 @@ def test_official_l2_averages_waypoints_up_to_the_horizon():
     for r in rows:
         r["outputs"] = q9_sentence({"traj": traj})
     l2 = q9_l2(rows)
-    assert l2["official"]["1s"] == pytest.approx(0.5)
-    assert l2["official"]["2s"] == pytest.approx(1.5)
-    assert l2["official"]["3s"] == pytest.approx(2.5)
-    assert l2["point"]["1s"] == pytest.approx(1.0)
-    assert l2["point"]["2s"] == pytest.approx(3.0)
-    assert l2["point"]["3s"] == pytest.approx(5.0)
+    assert l2["1s"] == pytest.approx(0.5)
+    assert l2["2s"] == pytest.approx(1.5)
+    assert l2["3s"] == pytest.approx(2.5)
+    assert l2["avg"] == pytest.approx(1.5)
 
 
 def test_missing_prediction_raises():

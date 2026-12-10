@@ -46,15 +46,23 @@ def communication(npy_dir, keys):
             "bytes_two_frames_mean": float(with_prev.mean()), "paper_mb": PAPER_COMM_MB}
 
 
+GRAPH = {"s3": "full", "s4": "simplified_perception", "s5": "simplified_prediction"}
+SOURCE = {"s1": "s1", "s3": "s3", "s4": "s4", "s5": "s3"}
+
+
 def load_model(name, run_dir):
     import torch
+    from smallgot.models import EncoderConfig, HeadConfig
+    from smallgot.models.config import S1Config
+    from smallgot.models.direct_planner import DirectPlanner
     from smallgot.training.s5 import load_s3
-    from smallgot.training.train import build_model
     if name == "s1":
-        model = build_model("s1")
+        d = dict(json.loads((Path(run_dir) / "config.json").read_text())["model_config"])
+        config = S1Config(encoder=EncoderConfig(**d.pop("encoder")), q9_head=HeadConfig(**d.pop("q9_head")), **d)
+        model = DirectPlanner(config)
         model.load_state_dict(torch.load(Path(run_dir) / "best.pt", map_location="cpu"))
     else:
-        model = load_s3(Path(run_dir), "simplified_prediction" if name == "s5" else "full", "cpu")
+        model = load_s3(Path(run_dir), GRAPH[name], "cpu")
     return model.eval()
 
 
@@ -91,7 +99,7 @@ def main(argv=None):
 
     results = Path(args.results)
     report = {"parameters": {}, "training": {}, "inference": {}, "communication": {}}
-    for run in sorted(results.glob("s[13]/seed*")):
+    for run in sorted(results.glob("s[134]/seed*")):
         name = run.as_posix().split("/")[-2] + "/" + run.name
         report["parameters"][name] = parameter_count(run)
         report["training"][name] = training_time(run / "metrics.jsonl")
@@ -109,11 +117,10 @@ def main(argv=None):
                                           "threads": torch.get_num_threads()}
         for batch_size in (1, 64):
             batches = collate_batches(batch_size)
-            for name in ("s1", "s3", "s5"):
-                src = "s3" if name == "s5" else name
+            for name in ("s1", "s3", "s4", "s5"):
                 for seed in range(3):
                     key = f"{name}/seed{seed}/batch{batch_size}"
-                    model = load_model(name, results / src / f"seed{seed}")
+                    model = load_model(name, results / SOURCE[name] / f"seed{seed}")
                     report["inference"][key] = time_inference(model, batches, args.repeats)
                     print(key, report["inference"][key], flush=True)
 
