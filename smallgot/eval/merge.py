@@ -8,8 +8,7 @@ from smallgot.data import SmallGoTData
 from smallgot.data.qa_parser import parse_points
 from smallgot.eval.sentences import QA_TYPE_ID, sentence
 
-OFFICIAL_STEPS = {"1s": 2, "2s": 4, "3s": 6}
-POINT_STEPS = {"1s": 1, "2s": 3, "3s": 5}
+L2_STEPS = {"1s": 2, "2s": 4, "3s": 6}
 
 
 def read_predictions(path):
@@ -74,17 +73,13 @@ def q9_errors(rows):
 
 def q9_l2(rows):
     d = q9_errors(rows)
-    official = {k: float(d[:, :n].mean()) for k, n in OFFICIAL_STEPS.items()}
-    point = {k: float(d[:, i].mean()) for k, i in POINT_STEPS.items()}
-    official["avg"] = float(np.mean(list(official.values())))
-    point["avg"] = float(np.mean(list(point.values())))
-    return {"official": official, "point": point}
+    l2 = {k: float(d[:, :n].mean()) for k, n in L2_STEPS.items()}
+    l2["avg"] = float(np.mean(list(l2.values())))
+    return l2
 
 
 def format_l2(name, l2):
-    o, p = l2["official"], l2["point"]
-    return (f"{name}: official L2 avg {o['avg']:.3f} (1s {o['1s']:.3f}, 2s {o['2s']:.3f}, 3s {o['3s']:.3f}) | "
-            f"point L2 avg {p['avg']:.3f} (1s {p['1s']:.3f}, 2s {p['2s']:.3f}, 3s {p['3s']:.3f})")
+    return f"{name}: Q9 L2 avg {l2['avg']:.3f} (1s {l2['1s']:.3f}, 2s {l2['2s']:.3f}, 3s {l2['3s']:.3f})"
 
 
 def export(rows, out_dir, node, name):

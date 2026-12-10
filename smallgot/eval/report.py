@@ -8,7 +8,7 @@ import numpy as np
 Q4_F1 = {"0.5": "f1 #2", "1": "f1 #3", "2": "f1 #4", "4": "f1 #5"}
 
 TABLES = [
-    ("Q9 L2 (m, original-paper definition)", [
+    ("Q9 L2 (m)", [
         ("1 s", "q9", "l2_error_avg_1s", 1), ("2 s", "q9", "l2_error_avg_2s", 1),
         ("3 s", "q9", "l2_error_avg_3s", 1), ("avg", "q9", "l2_error_avg_all", 1)]),
     ("Q9 collision rate (%)", [
