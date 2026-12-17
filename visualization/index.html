@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Small-GoT (S3) visualization</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="toprow" style="justify-content:space-between;margin-bottom:2px">
+    <h1 id="title"></h1>
+    <span class="seg" id="langSeg">
+      <button data-lang="zh">中文</button><button data-lang="en">English</button>
+    </span>
+  </div>
+  <div class="sub" id="subtitle"></div>
+  <div class="sub" id="sampleInfo"></div>
+  <nav id="nav"></nav>
+</header>
+<main>
+  <section class="tab" id="tab-overview"></section>
+  <section class="tab" id="tab-raw"></section>
+  <section class="tab" id="tab-token"></section>
+  <section class="tab" id="tab-tf"></section>
+  <section class="tab" id="tab-heads"></section>
+  <section class="tab" id="tab-loss"></section>
+  <section class="tab" id="tab-train"></section>
+  <section class="tab" id="tab-test"></section>
+</main>
+<div id="tooltip"></div>
+<script src="data/meta.js"></script>
+<script src="data/sample_0.js"></script>
+<script src="data/curves.js"></script>
+<script src="data/test.js"></script>
+<script src="data/training.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
