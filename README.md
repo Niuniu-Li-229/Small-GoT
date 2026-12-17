@@ -1,6 +1,8 @@
 # Small-GoT
 CS 5100 Final Project · Wanjing Yang, Leijie Tao, Yuxi Ou, Chenni Wang
 
+**Live demo: [niuniu-li-229.github.io/Small-GoT/visualization](https://niuniu-li-229.github.io/Small-GoT/visualization/)**: an interactive walkthrough of our trained Small-GoT model. It follows one real test sample from the raw detection boxes through the token network, the Transformer, the nine reasoning steps, the losses and training, and ends with results on the whole test set. Every number on the page comes from the real data and checkpoint. Available in English and Chinese ([中文版](https://niuniu-li-229.github.io/Small-GoT/visualization/#lang=zh), or the button at the top right).
+
 **Question:** Does the Graph-of-Thoughts reasoning from V2V-GoT still help cooperative driving when the 7B LLM is replaced by a small neural network?
 
 ```mermaid

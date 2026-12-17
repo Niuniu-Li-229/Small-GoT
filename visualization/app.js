@@ -4,7 +4,7 @@
 const META = window.META.meta;
 const NODES = ["q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9"];
 const state = {
-  lang: localStorage.getItem("smallgot-viz-lang") || "zh",
+  lang: localStorage.getItem("smallgot-viz-lang") || "en",
   S: window.SAMPLE_0, k: 0, tab: "overview", rawSel: null, showPrev: true, token: 0, layer: 0, head: 0, query: 0, key: 1,
   node: "q9", snap: null, playing: null, metric: "loss", seed: 0, yawBox: null, yawA: 179, yawB: -179,
 };
